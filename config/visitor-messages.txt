@@ -1,0 +1,3 @@
+emailservice_email_forbidden					= The email can only be viewed by its recipient.
+emailservice_email_unknown						= The email is not found.
+emailservice_link_unknown						= The link of the email is not found.

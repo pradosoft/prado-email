@@ -1,0 +1,177 @@
+name: PRADO Email
+on:
+  push:
+  pull_request:
+  schedule:
+    # The package tracks PRADO master, so a change there can break a build that no commit here
+    # triggered. Once a week catches that.
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+# composer.json resolves pradosoft/prado from a path repository. Each job checks out PRADO master
+# into ../prado and points the repository there. Until PRADO master has TDocumentPage, the jobs
+# fail; until it has TDbCronManager::addSystemTask() and the TEmailLogRoute dynamic events, the
+# tests of those features skip and the unit job fails on the skips.
+env:
+  PRADO_REPOSITORY: '{"type": "path", "url": "../prado", "options": {"symlink": true, "versions": {"pradosoft/prado": "4.4.x-dev"}}}'
+
+jobs:
+  unit:
+    name: PHP ${{ matrix.php }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.2', '8.3', '8.4', '8.5', '8.6']
+    defaults:
+      run:
+        working-directory: prado-email
+    steps:
+      - name: Checkout package
+        uses: actions/checkout@v7
+        with:
+          path: prado-email
+
+      - name: Checkout PRADO master
+        uses: actions/checkout@v7
+        with:
+          repository: pradosoft/prado
+          ref: master
+          path: prado
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: ctype, dom, intl, json, mbstring, openssl, pcre, pdo_sqlite, spl, zlib
+          coverage: none
+          tools: cs2pr
+
+      - name: Point the PRADO repository at the checkout
+        run: |
+          composer config --unset repositories.1
+          composer config repositories.prado "$PRADO_REPOSITORY"
+
+      - name: Validate composer.json
+        run: composer validate
+
+      - name: Install Composer dependencies
+        run: composer update --no-progress --prefer-dist --optimize-autoloader
+
+      - name: Code style
+        run: vendor/bin/php-cs-fixer fix -vvv --dry-run --using-cache=no --format=checkstyle | cs2pr
+
+      - name: Static analysis
+        run: vendor/bin/phpstan analyse --memory-limit=1G --error-format=checkstyle | cs2pr
+
+      # Every prerequisite is installed on this runner, so a skip means a test stopped running.
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          composer unittest | tee unit.log
+          if grep -q 'Skipped:' unit.log; then echo "::error::Unit tests were skipped."; exit 1; fi
+
+  db-mysql:
+    name: Store on MySQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: prado-email
+    steps:
+      - name: Checkout package
+        uses: actions/checkout@v7
+        with:
+          path: prado-email
+
+      - name: Checkout PRADO master
+        uses: actions/checkout@v7
+        with:
+          repository: pradosoft/prado
+          ref: master
+          path: prado
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: ctype, dom, intl, json, mbstring, openssl, pcre, pdo_mysql, spl, zlib
+          coverage: none
+
+      - name: Start MySQL and create the test database
+        run: |
+          sudo systemctl start mysql.service
+          sudo mysql -uroot -proot -e "CREATE DATABASE prado_email_unitest CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci; CREATE USER 'prado_unitest'@'localhost' IDENTIFIED BY 'prado_unitest'; GRANT ALL ON prado_email_unitest.* TO 'prado_unitest'@'localhost'; FLUSH PRIVILEGES;"
+
+      - name: Point the PRADO repository at the checkout
+        run: |
+          composer config --unset repositories.1
+          composer config repositories.prado "$PRADO_REPOSITORY"
+
+      - name: Install Composer dependencies
+        run: composer update --no-progress --prefer-dist --optimize-autoloader
+
+      - name: Store tests
+        run: |
+          set -o pipefail
+          composer db-mysql | tee db.log
+          if grep -q 'Skipped:' db.log; then echo "::error::Store tests were skipped."; exit 1; fi
+
+  db-pgsql:
+    name: Store on PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres
+        env:
+          POSTGRES_USER: prado_unitest
+          POSTGRES_PASSWORD: prado_unitest
+          POSTGRES_DB: prado_unitest
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    defaults:
+      run:
+        working-directory: prado-email
+    steps:
+      - name: Checkout package
+        uses: actions/checkout@v7
+        with:
+          path: prado-email
+
+      - name: Checkout PRADO master
+        uses: actions/checkout@v7
+        with:
+          repository: pradosoft/prado
+          ref: master
+          path: prado
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: ctype, dom, intl, json, mbstring, openssl, pcre, pdo_pgsql, spl, zlib
+          coverage: none
+
+      - name: Point the PRADO repository at the checkout
+        run: |
+          composer config --unset repositories.1
+          composer config repositories.prado "$PRADO_REPOSITORY"
+
+      - name: Install Composer dependencies
+        run: composer update --no-progress --prefer-dist --optimize-autoloader
+
+      # The prado_unitest role owns the server and creates prado_email_unitest.
+      - name: Store tests
+        run: |
+          set -o pipefail
+          composer db-pgsql | tee db.log
+          if grep -q 'Skipped:' db.log; then echo "::error::Store tests were skipped."; exit 1; fi

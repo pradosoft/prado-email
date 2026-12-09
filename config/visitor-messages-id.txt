@@ -1,0 +1,3 @@
+emailservice_email_forbidden				= Email hanya dapat dilihat oleh penerimanya.
+emailservice_email_unknown					= Email tidak ditemukan.
+emailservice_link_unknown					= Tautan email tidak ditemukan.

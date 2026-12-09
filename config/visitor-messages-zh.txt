@@ -1,0 +1,3 @@
+emailservice_email_forbidden				= 邮件只能由其收件人查看。
+emailservice_email_unknown					= 无法找到邮件。
+emailservice_link_unknown					= 无法找到邮件的链接。

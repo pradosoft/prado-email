@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" bootstrap="./tests/test_tools/phpunit_bootstrap.php" colors="true" stopOnFailure="false" xsi:noNamespaceSchemaLocation="https://schema.phpunit.de/10.5/phpunit.xsd" cacheDirectory=".phpunit.cache">
+  <testsuites>
+	<testsuite name="unit">
+	  <directory suffix="Test.php">./tests/unit</directory>
+	  <exclude>./tests/unit/Email/Store/Db</exclude>
+	</testsuite>
+	<testsuite name="db-mysql">
+	  <file>./tests/unit/Email/Store/Db/TMysqlEmailStoreTest.php</file>
+	</testsuite>
+	<testsuite name="db-pgsql">
+	  <file>./tests/unit/Email/Store/Db/TPgsqlEmailStoreTest.php</file>
+	</testsuite>
+  </testsuites>
+  <php>
+	<ini name="memory_limit" value="1G"/>
+	<ini name="error_reporting" value="-1"/>
+	<const name="PRADO_TEST_RUN" value="true"/>
+  </php>
+  <source>
+	<include>
+	  <directory suffix=".php">./src</directory>
+	</include>
+  </source>
+</phpunit>

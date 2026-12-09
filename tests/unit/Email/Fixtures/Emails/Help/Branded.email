@@ -1,0 +1,2 @@
+<%@ MasterClass="Prado\Test\Unit\Email\Fixtures\ImageLayout" %>
+<com:TContent ID="Main"><p>Branded.</p></com:TContent>

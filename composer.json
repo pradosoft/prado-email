@@ -1,0 +1,87 @@
+{
+	"name": "pradosoft/prado-email",
+	"type": "prado4-extension",
+	"description": "Email for the PRADO PHP framework: TEmailModule, templated email bodies, SMTP, mail() and file transports, a database queue and suppression store, cron delivery, bounce processing, and open, click, view and unsubscribe tracking.",
+	"keywords": [
+		"prado",
+		"framework",
+		"email",
+		"mail",
+		"smtp",
+		"imap",
+		"extension"
+	],
+	"homepage": "https://github.com/pradosoft/prado-email",
+	"license": "BSD-3-Clause",
+	"authors": [
+		{
+			"name": "Brad Anderson",
+			"email": "belisoful@icloud.com",
+			"role": "Developer",
+			"homepage": "https://github.com/belisoful"
+		}
+	],
+	"autoload": {
+		"psr-4": {
+			"Prado\\": "src"
+		}
+	},
+	"autoload-dev": {
+		"psr-4": {
+			"Prado\\Test\\Unit\\Email\\": "tests/unit/Email/",
+			"Prado\\Test\\Unit\\": "vendor/pradosoft/prado/tests/unit/"
+		}
+	},
+	"repositories": [
+		{
+			"type": "composer",
+			"url": "https://asset-packagist.org"
+		},
+		{
+			"type": "path",
+			"url": "../prado.master-new/.claude/worktrees/inspiring-joliot-97a87e",
+			"options": {
+				"symlink": true,
+				"versions": {
+					"pradosoft/prado": "4.4.x-dev"
+				}
+			}
+		}
+	],
+	"minimum-stability": "dev",
+	"prefer-stable": true,
+	"require": {
+		"php": ">=8.2.0",
+		"ext-dom": "*",
+		"ext-intl": "*",
+		"pradosoft/prado": "^4.4@dev"
+	},
+	"require-dev": {
+		"phpunit/phpunit": "^10",
+		"friendsofphp/php-cs-fixer": "^3.94",
+		"phpstan/phpstan": "^2.1"
+	},
+	"suggest": {
+		"ext-openssl": "Encrypted SMTP and IMAP connections (TLS and STARTTLS).",
+		"ext-pdo_sqlite": "A TDbEmailStore on SQLite.",
+		"ext-pdo_mysql": "A TDbEmailStore on MySQL.",
+		"ext-pdo_pgsql": "A TDbEmailStore on PostgreSQL."
+	},
+	"scripts": {
+		"fix": "vendor/bin/php-cs-fixer fix",
+		"stan": "vendor/bin/phpstan analyse --memory-limit=1G",
+		"unittest": "vendor/bin/phpunit --testsuite unit",
+		"db-mysql": "vendor/bin/phpunit --testsuite db-mysql",
+		"db-pgsql": "vendor/bin/phpunit --testsuite db-pgsql"
+	},
+	"extra": {
+		"prado": {
+			"bootstrap": "Prado\\Email\\TEmailModule",
+			"error-messages": [
+				"config/messages.txt",
+				"config/visitor-messages.txt"
+			],
+			"class-map": "config/classes.json"
+		}
+	}
+}

@@ -1,0 +1,3 @@
+emailservice_email_forbidden				= L'e-mail ne peut être consulté que par son destinataire.
+emailservice_email_unknown					= L'e-mail est introuvable.
+emailservice_link_unknown					= Le lien de l'e-mail est introuvable.

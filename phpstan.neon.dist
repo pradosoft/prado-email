@@ -1,0 +1,49 @@
+parameters:
+    phpVersion:
+        min: 80200
+        max: 80500
+    level: 4
+    treatPhpDocTypesAsCertain: false
+    bootstrapFiles:
+        - tests/test_tools/phpstan-bootstrap.php
+    paths:
+        - src
+    # TDbCronManager::addSystemTask() is part of PRADO 4.4.0 (PRADO PR B). Until that PRADO is
+    # installed, TEmailModule's cron wake reports it as undefined; the call is in a try block that
+    # logs the failure. The entry stops matching once the method exists.
+    reportUnmatchedIgnoredErrors: false
+    ignoreErrors:
+        -
+            identifier: method.notFound
+            message: '#TDbCronManager::addSystemTask\(\)#'
+            path: src/Email/TEmailModule.php
+
+services:
+    -
+        class: Prado\PHPStan\DynamicMethodsClassReflectionExtension
+        tags:
+            - phpstan.broker.methodsClassReflectionExtension
+    -
+        class: Prado\PHPStan\TComponentPropertiesReflectionExtension
+        tags:
+            - phpstan.broker.propertiesClassReflectionExtension
+    -
+        class: Prado\PHPStan\TComponentHasMethodTypeSpecifyingExtension
+        tags:
+            - phpstan.typeSpecifier.methodTypeSpecifyingExtension
+    -
+        class: Prado\PHPStan\TComponentCanGetPropertyTypeSpecifyingExtension
+        tags:
+            - phpstan.typeSpecifier.methodTypeSpecifyingExtension
+    -
+        class: Prado\PHPStan\TComponentCanSetPropertyTypeSpecifyingExtension
+        tags:
+            - phpstan.typeSpecifier.methodTypeSpecifyingExtension
+    -
+        class: Prado\PHPStan\TComponentIsaTypeSpecifyingExtension
+        tags:
+            - phpstan.typeSpecifier.methodTypeSpecifyingExtension
+    -
+        class: Prado\PHPStan\PradoMethodVisibleStaticMethodTypeSpecifyingExtension
+        tags:
+            - phpstan.typeSpecifier.staticMethodTypeSpecifyingExtension
