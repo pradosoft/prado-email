@@ -89,16 +89,6 @@ class TEmailCronWakeTest extends TestCase
 		$this->_app = null;
 	}
 
-	/**
-	 * Skips a test that needs TDbCronManager::addSystemTask(), which PRADO 4.4.0 adds.
-	 */
-	private function requireSystemTask(): void
-	{
-		if (!method_exists(TDbCronManager::class, 'addSystemTask')) {
-			$this->markTestSkipped('Requires TDbCronManager::addSystemTask() (PRADO 4.4.0).');
-		}
-	}
-
 	private function email(string $to = 'ann@example.com'): TEmailMessage
 	{
 		$email = new TEmailMessage();
@@ -150,7 +140,6 @@ class TEmailCronWakeTest extends TestCase
 
 	public function testQueuedEmailAddsASelfRemovingTaskAndCronDeliversIt()
 	{
-		$this->requireSystemTask();
 		$this->_module->setSendMode(TEmailSendMode::Queued);
 		$this->assertSame(TEmailStatus::Queued, $this->_module->sendEmail($this->email('ann@example.com')));
 		$task = $this->wakeTask(self::NOW);
@@ -170,7 +159,6 @@ class TEmailCronWakeTest extends TestCase
 
 	public function testLaterEmailsOfTheSecondGetTheTaskOfTheNextSecond()
 	{
-		$this->requireSystemTask();
 		$this->_module->setSendMode(TEmailSendMode::Queued);
 		$this->_module->sendEmail($this->email('ann@example.com'));
 		$this->_cron->processPendingTasks();
@@ -196,7 +184,6 @@ class TEmailCronWakeTest extends TestCase
 
 	public function testRequestsOfOneSecondShareOneTask()
 	{
-		$this->requireSystemTask();
 		$this->_module->setSendMode(TEmailSendMode::Queued);
 		$this->_module->sendEmail($this->email('ann@example.com'));
 		$this->_module->endRequest();
@@ -219,7 +206,6 @@ class TEmailCronWakeTest extends TestCase
 
 	public function testTwoRowsOfOneNameRunOnce()
 	{
-		$this->requireSystemTask();
 		$this->_module->setSendMode(TEmailSendMode::Queued);
 		$this->_module->sendEmail($this->email('ann@example.com'));
 		$table = $this->_cron->getTableName();
@@ -238,7 +224,6 @@ class TEmailCronWakeTest extends TestCase
 
 	public function testRequestOfAUserWithoutCronPermissionsWakesCron()
 	{
-		$this->requireSystemTask();
 		$this->_module->setSendMode(TEmailSendMode::Queued);
 		$this->_cron->attachBehavior('denies', new TTestCronDenyingBehavior(['dyAddTask', 'dyAddTaskGlobal']));
 		$denied = new TEmailQueueTask();
@@ -256,7 +241,6 @@ class TEmailCronWakeTest extends TestCase
 
 	public function testEndOfRequestAllowsTheNextWake()
 	{
-		$this->requireSystemTask();
 		$this->_module->setSendMode(TEmailSendMode::Queued);
 		$this->_module->sendEmail($this->email());
 		$this->_cron->processPendingTasks();
@@ -268,7 +252,6 @@ class TEmailCronWakeTest extends TestCase
 
 	public function testRetryIsWokenAtTheNextAttempt()
 	{
-		$this->requireSystemTask();
 		$this->_store->setRetryDelay(90);
 		$this->_transport->failures[] = (new TEmailTransportException('smtptransport_connection_failed', 'smtp.example.com', 'timeout'))->setIsTransient(true);
 		$this->assertSame(TEmailStatus::Queued, $this->_module->sendEmail($this->email()));

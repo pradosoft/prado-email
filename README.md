@@ -14,9 +14,7 @@ Email for the [PRADO](https://github.com/pradosoft/prado) PHP framework, namespa
 ## Requirements
 
 - PHP 8.2 or later, with `dom` and `intl`. `openssl` for encrypted SMTP and IMAP connections; a PDO driver for the store.
-- PRADO 4.4.0. Until PRADO 4.4.0 is released, the package needs these PRADO changes:
-  - `TDocumentPage`, `TDocumentPublishStyle`, `TStyleSheetInliner`, `THtmlToText`, and `TControl::publishFilePath()` routing through the page (required).
-  - `TDbCronManager::addSystemTask()` (for `TEmailModule.WakeCron`) and the `TEmailLogRoute` dynamic events `dySendLogMessage` and `dyRequireSentFrom` (for the log route). Without them, queued email waits for the scheduled queue task, and the log route uses `mail()`.
+- PRADO 4.4.0 (`dev-master` until it is released), for `TDocumentPage`, `TStyleSheetInliner`, `THtmlToText`, `TDbCronManager::addSystemTask()`, and the `TEmailLogRoute` dynamic events.
 
 ## Installation
 

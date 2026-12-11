@@ -30,16 +30,14 @@ XDEBUG_MODE=off composer db-mysql               # store tests on MySQL
 
 ## Dependency on PRADO
 
-`composer.json` requires `pradosoft/prado` `^4.4@dev`. Until PRADO's `TDocumentPage` change merges, a path repository points at a checkout of the PRADO branch `claude/document-page` (`../prado.master-new/.claude/worktrees/inspiring-joliot-97a87e`), installed as `4.4.x-dev`. CI checks out PRADO master into `../prado` and points the path repository there.
+`composer.json` requires `pradosoft/prado` `^4.4@dev`, which resolves to `dev-master` (branch alias `4.4.x-dev`) until PRADO 4.4.0 is released. The package uses these PRADO 4.4 APIs:
 
-Two features need a later PRADO change (PRADO PR B):
-
-| Feature | PRADO API | Without it |
-|---|---|---|
-| `TEmailModule.WakeCron` | `TDbCronManager::addSystemTask()` | the wake logs a warning; the scheduled queue task delivers; `phpstan.neon.dist` ignores the undefined method |
-| `TEmailLogRouteBehavior`, `TEmailModuleLogRoute` on a route's `processLogs()`/`init()` | `TEmailLogRoute` raising `dySendLogMessage`, `dyRequireSentFrom` | the route sends with `mail()` |
-
-The tests of these features skip with a message naming PRADO 4.4.0.
+| Feature | PRADO API |
+|---|---|
+| `TEmailBody`, `TEmailPublishStyle` | `TDocumentPage`, `TDocumentPublishStyle`, `TControl::publishFilePath()` routing through the page (pradosoft/prado#1735) |
+| `TEmailMessage` Text from Html, `TEmailBody.InlineStyles` | `THtmlToText`, `TStyleSheetInliner` (pradosoft/prado#1735) |
+| `TEmailModule.WakeCron` | `TDbCronManager::addSystemTask()` (pradosoft/prado#1736) |
+| `TEmailLogRouteBehavior`, `TEmailModuleLogRoute` | `TEmailLogRoute` raising `dySendLogMessage`, `dyRequireSentFrom` (pradosoft/prado#1736) |
 
 ## Architecture
 

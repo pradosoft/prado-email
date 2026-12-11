@@ -36,16 +36,6 @@
 		{
 			"type": "composer",
 			"url": "https://asset-packagist.org"
-		},
-		{
-			"type": "path",
-			"url": "../prado.master-new/.claude/worktrees/inspiring-joliot-97a87e",
-			"options": {
-				"symlink": true,
-				"versions": {
-					"pradosoft/prado": "4.4.x-dev"
-				}
-			}
 		}
 	],
 	"minimum-stability": "dev",

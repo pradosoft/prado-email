@@ -122,17 +122,6 @@ class TEmailLogRouteBehaviorTest extends TestCase
 		return [TLogger::LOG_MESSAGE => $message, TLogger::LOG_LEVEL => TLogger::ERROR, TLogger::LOG_CATEGORY => 'Test', TLogger::LOG_TIME => 1700000000.0, TLogger::LOG_MEMORY => 0, TLogger::LOG_PID => 1, TLogger::LOG_CONTROL => null];
 	}
 
-	/**
-	 * Skips a test that needs TEmailLogRoute to raise dySendLogMessage and
-	 * dyRequireSentFrom, which PRADO 4.4.0 adds.
-	 */
-	private function requireLogRouteEvents(): void
-	{
-		if (!str_contains((string) (new \ReflectionClass(TEmailLogRoute::class))->getDocComment(), 'dySendLogMessage')) {
-			$this->markTestSkipped('Requires TEmailLogRoute::dySendLogMessage and dyRequireSentFrom (PRADO 4.4.0).');
-		}
-	}
-
 	public function testBehaviorDefaults()
 	{
 		$behavior = new TEmailLogRouteBehavior();
@@ -225,7 +214,6 @@ class TEmailLogRouteBehaviorTest extends TestCase
 	 */
 	public function testRouteSendsThroughTheModule(string $kind)
 	{
-		$this->requireLogRouteEvents();
 		$transport = $this->module()->getTransport();
 		$route = $this->route($kind);
 		$route->setEmails('admin@example.com');
