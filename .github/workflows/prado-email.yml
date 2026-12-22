@@ -37,7 +37,10 @@ jobs:
       - name: Install Composer dependencies
         run: composer update --no-progress --prefer-dist --optimize-autoloader
 
+      # The result does not depend on the PHP version, and PHP CS Fixer refuses to run on a PHP
+      # version newer than it supports.
       - name: Code style
+        if: matrix.php == '8.2'
         run: vendor/bin/php-cs-fixer fix -vvv --dry-run --using-cache=no --format=checkstyle | cs2pr
 
       - name: Static analysis
