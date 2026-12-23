@@ -266,19 +266,35 @@ class TEmailSocketConnection extends \Prado\TComponent
 		if ($remaining <= 0) {
 			throw new TNetworkException('emailconnection_reply_timeout', $this->_remote, $this->getReplyTimeout());
 		}
-		$this->setStreamTimeout($stream, min($this->getTimeout(), $remaining));
+		$wait = min($this->getTimeout(), $remaining);
+		$this->setStreamTimeout($stream, $wait);
 		try {
 			$chunk = $stream->read($length);
 		} catch (\Throwable $e) {
 			$chunk = '';
 		}
 		if ($chunk === '') {
-			if (microtime(true) >= $this->_deadline) {
+			if ($wait >= $remaining && ($this->getStreamTimedOut($stream) || microtime(true) >= $this->_deadline)) {
 				throw new TNetworkException('emailconnection_reply_timeout', $this->_remote, $this->getReplyTimeout());
 			}
 			throw new TNetworkException('emailconnection_read_failed', $this->_remote);
 		}
 		return $chunk;
+	}
+
+	/**
+	 * Tells whether the last read timed out.  A read that waits until the deadline can
+	 * return a moment before the clock reaches it, so the stream reports the timeout.
+	 * @param TSocketStream $stream the socket.
+	 * @return bool whether the last read ended by its timeout.
+	 */
+	protected function getStreamTimedOut(TSocketStream $stream): bool
+	{
+		try {
+			return $stream->getTimedOut();
+		} catch (\Throwable $e) {
+			return false;
+		}
 	}
 
 	/**
