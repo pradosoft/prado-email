@@ -16,3 +16,25 @@ The package follows [Semantic Versioning](https://semver.org/) on its own 1.x re
 - `TEmailBodyTemplate` keeps only the `Email.` directive split.
 - The CSS inliner and the HTML-to-text converter are PRADO's `TStyleSheetInliner` and `THtmlToText`.
 - The `emailbody_absoluteurl_required` and `emailbody_control_unsupported` messages are PRADO's `documentpage_*` messages.
+
+### Breaking (audit of 34db597)
+- `TEmailModule.ServiceUrl` is required when the module has a `<service>`: `init()` throws `emailmodule_serviceurl_required` without it, in a web request too, where the URLs were built from the request before (ADV-1).
+- `TDbEmailStore` no longer records a bounce on the only recipient of an email when the bounce names another address, and it suppresses an address after permanent bounces from `BounceThreshold` different emails, 2 by default; `BounceThreshold="1"` restores suppression on the first bounce (ADV-4).
+
+### Known limits
+- A bounce is matched by its Message-ID and recipient, which a recipient of the email can forge for a co-recipient; `BounceThreshold` limits the effect. Per-recipient VERP Return-Paths, which would authenticate a bounce, are left for a later release.
+
+### Fixed (audit of 34db597)
+- ADV-1: tracking URLs are built only from `TEmailModule.ServiceUrl`; the Host header of a request no longer reaches an email.
+- ADV-2: `TEmailBounceParser` scans parts by offset with limits on parts (100), nesting (5), and recipients (100), and `TEmailBounceTask` marks a message seen before it parses it, skips a message that fails, and fetches at most `MaxMessageSize` bytes (1 MiB).
+- ADV-3: `TEmailSocketConnection::startTls()` refuses a server that sent data before the handshake (`emailconnection_starttls_plaintext`).
+- ADV-4: a bounce is recorded only on a recipient it names, and an address is suppressed after permanent bounces from `TDbEmailStore.BounceThreshold` different emails (2); the single-recipient fallback is removed.
+- ADV-5: `TShellEmailAction` escapes terminal control characters in the subjects, headers, bodies, and bounces it prints (`TShellEmailAction::escape()`).
+- ADV-6: `TEmailMessage::finalize()` turns CR, LF, and NUL in the Subject into spaces, and `TDbEmailStore::claimEmails()` marks a row it cannot rebuild Failed and goes on.
+- I-1: `TDbEmailStore` fits every free-text value to its column (invalid UTF-8 to U+FFFD, NUL removed, cut to whole characters) so PostgreSQL and MySQL accept it; `display_name` is a TEXT column.
+- I-2: an email with only Bcc recipients is sent.
+- I-3: a queued email is rebuilt as final (`TEmailMessage::markFinal()`), so its placeholders are not replaced again.
+- I-4: `TEmailService` answers an array query parameter as an unknown request instead of failing.
+- I-5: `TEmailMimeBuilder` encodes a Subject or display name with a word over 76 characters or a "=?" sequence as encoded-words, and throws `emailmimebuilder_header_too_long` for a custom header line over 998; `TEmailAddress` rejects an address that is not a dot-atom at a valid domain or that exceeds the RFC 5321 lengths.
+- I-6: `TEmailSocketConnection.ReplyTimeout` bounds the whole reply (4 × `Timeout` by default, `emailconnection_reply_timeout`), and `TSmtpTransport` and `TImapMailbox` take it as a property and as the `replytimeout` DSN query.
+- I-7: a queued email stores the content of its files, so a file whose path is gone at delivery is still sent; a retried email does the same.

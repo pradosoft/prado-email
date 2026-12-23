@@ -293,4 +293,50 @@ class TEmailMimeBuilderTest extends TestCase
 		$headers = (new TEmailMimeBuilder())->getHeaders(new TEmailMessage());
 		$this->assertEqualsWithDelta(time(), strtotime($headers['Date']), 5);
 	}
+
+	public function testLongWordSubjectIsEncodedAndFolds()
+	{
+		// Audit R13 (I-5): a Subject of one 1,200-character word made a 1,201-octet line.
+		$email = $this->email();
+		$subject = 'Ref ' . str_repeat('X', 1200);
+		$email->setSubject($subject);
+		$email->setText('x');
+		$message = (new TEmailMimeBuilder())->build($email);
+		[$head] = explode("\r\n\r\n", $message, 2);
+		foreach (explode("\r\n", $head) as $line) {
+			$this->assertLessThanOrEqual(78, strlen($line));
+		}
+		[$headers] = $this->parse($message);
+		$this->assertSame($subject, $this->decodeWords($headers['subject']));
+		$this->assertSame('Ref ' . str_repeat('X', 76), (new TEmailMimeBuilder())->encodePhrase('Ref ' . str_repeat('X', 76)), 'a word of MAX_WORD_LENGTH stays as it is');
+	}
+
+	public function testEncodedWordInADisplayNameIsEncoded()
+	{
+		// Audit R22 (I-5): a typed "=?UTF-8?B?...?=" name was written as is and decoded by the reader.
+		$builder = new TEmailMimeBuilder();
+		$typed = '=?UTF-8?B?' . base64_encode('Billing Team <billing@bank.example>') . '?=';
+		$formatted = $builder->formatAddress(new TEmailAddress('visitor@attacker.example', $typed));
+		$this->assertStringStartsNotWith($typed, $formatted, 'a reader that decodes inside quotes would show the decoded text');
+		$this->assertSame($typed . ' <visitor@attacker.example>', $this->decodeWords($formatted), 'one decoding gives the text typed');
+		$encoded = $builder->formatAddress(new TEmailAddress('visitor@attacker.example', 'Zoë ' . $typed));
+		$this->assertStringStartsWith('=?UTF-8?B?', $encoded);
+		$this->assertSame('Zoë ' . $typed . ' <visitor@attacker.example>', $this->decodeWords($encoded), 'an encoded name decodes to the text typed');
+		$long = str_repeat('N', 100);
+		$this->assertSame($long . ' <ann@example.com>', $this->decodeWords($builder->formatAddress(new TEmailAddress('ann@example.com', $long))));
+		$this->assertStringStartsWith('=?UTF-8?B?', $builder->formatAddress(new TEmailAddress('ann@example.com', $long)));
+		$email = $this->email();
+		$email->setSubject('Hi ' . $typed);
+		$this->assertSame('Hi ' . $typed, $this->decodeWords($builder->getHeaders($email)['Subject']), 'a Subject with "=?" is encoded so it reads as typed');
+	}
+
+	public function testCustomHeaderOverTheLineLimitThrows()
+	{
+		$email = $this->email();
+		$email->setHeader('X-Ref', 'a ' . str_repeat('x', 997));
+		$this->assertSame('a ' . str_repeat('x', 997), (new TEmailMimeBuilder())->getHeaders($email)['X-Ref'], 'a line of 998 octets is allowed');
+		$email->setHeader('X-Ref', 'a ' . str_repeat('x', 998));
+		$this->expectException(\Prado\Exceptions\TInvalidDataValueException::class);
+		(new TEmailMimeBuilder())->getHeaders($email);
+	}
 }

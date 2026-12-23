@@ -48,7 +48,7 @@ class TEmailTrackingTest extends TestCase
 		$this->assertFalse($module->getHasTracking(), 'tracking needs a store too');
 		try {
 			$module->getServiceUrl();
-			$this->fail('on the command line the ServiceUrl must be set');
+			$this->fail('the ServiceUrl must be set');
 		} catch (TConfigurationException $e) {
 		}
 		$module->setServiceUrl('https://www.example.com/index.php?lang=en');
@@ -58,12 +58,41 @@ class TEmailTrackingTest extends TestCase
 		$this->assertSame('https://www.example.com/index.php?lang=en&mail=abc&click=2&x=a%20b', $module->getTrackingUrl('abc', ['click' => 2, 'x' => 'a b']));
 	}
 
+	public function testServiceUrlIsNeverTakenFromTheRequest()
+	{
+		// Audit R01 (ADV-1): without ServiceUrl, a web request's Host header built the tracking URLs.
+		$host = $_SERVER['HTTP_HOST'] ?? null;
+		$_SERVER['HTTP_HOST'] = 'attacker.example';
+		try {
+			$module = $this->newEmailModule();
+			$module->setServiceID('email');
+			$module->setStore($this->newEmailStore());
+			$this->expectException(TConfigurationException::class);
+			$this->expectExceptionMessage('never take it from the request');
+			$module->getTrackingUrl();
+		} finally {
+			if ($host === null) {
+				unset($_SERVER['HTTP_HOST']);
+			} else {
+				$_SERVER['HTTP_HOST'] = $host;
+			}
+		}
+	}
+
 	public function testServiceElementRegistersTheService()
 	{
 		$xml = new TXmlDocument();
 		$xml->loadFromString('<module><service id="mailtrack" ShowEmails="false" /></module>');
 		$module = $this->newEmailModule();
 		$app = Prado::getApplication();
+		try {
+			$module->init($xml);
+			$this->fail('a configured service needs a ServiceUrl');
+		} catch (TConfigurationException $e) {
+			$this->assertSame('emailmodule_serviceurl_required', $e->getErrorCode());
+		}
+		$module = $this->newEmailModule();
+		$module->setServiceUrl('https://www.example.com/index.php');
 		try {
 			$module->init($xml);
 			$this->assertSame('mailtrack', $module->getServiceID());
@@ -75,6 +104,7 @@ class TEmailTrackingTest extends TestCase
 			$app->unregisterService('mailtrack');
 		}
 		$default = $this->newEmailModule();
+		$default->setServiceUrl('https://www.example.com/index.php');
 		try {
 			$default->init(['service' => []]);
 			$this->assertSame(TEmailModule::DEFAULT_SERVICE_ID, $default->getServiceID());

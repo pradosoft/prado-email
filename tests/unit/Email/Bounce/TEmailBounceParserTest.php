@@ -115,4 +115,58 @@ class TEmailBounceParserTest extends TestCase
 		$this->assertFalse((new TEmailBounce('a@b.c', 'delayed', '4.0.0'))->getIsPermanent());
 		$this->assertTrue((new TEmailBounce('a@b.c', 'failed', ''))->getIsPermanent());
 	}
+
+	public function testManyPartsAreReadWithinTheLimit()
+	{
+		// Audit R03a (ADV-2): 524k empty parts took about 54 times the message in memory.
+		$message = "Subject: x\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" . str_repeat("--b\n\n", 200000)
+			. "--b\nContent-Type: message/delivery-status\n\nFinal-Recipient: rfc822; late@example.com\nAction: failed\nStatus: 5.1.1\n\n--b--\n";
+		memory_reset_peak_usage();
+		$before = memory_get_usage();
+		$this->assertSame([], (new TEmailBounceParser())->parse($message), 'a part after MAX_PARTS is not read');
+		$this->assertLessThan(3 * strlen($message), memory_get_peak_usage() - $before, 'the parts are not copied');
+	}
+
+	public function testDeepNestingIsNotRead()
+	{
+		// Audit R03b (ADV-2): ten nested multiparts kept a copy of the message at each level.
+		$inner = "Content-Type: message/delivery-status\n\nFinal-Recipient: rfc822; deep@example.com\nAction: failed\n";
+		for ($level = 9; $level >= 0; $level--) {
+			$inner = "Content-Type: multipart/mixed; boundary=\"b{$level}\"\n\n--b{$level}\n{$inner}\n--b{$level}--\n";
+		}
+		$this->assertSame([], (new TEmailBounceParser())->parse($inner));
+		$shallow = "Content-Type: message/delivery-status\n\nFinal-Recipient: rfc822; near@example.com\nAction: failed\n";
+		for ($level = TEmailBounceParser::MAX_DEPTH - 1; $level >= 0; $level--) {
+			$shallow = "Content-Type: multipart/mixed; boundary=\"b{$level}\"\n\n--b{$level}\n{$shallow}\n--b{$level}--\n";
+		}
+		$this->assertSame(['near@example.com'], array_map(fn (TEmailBounce $b) => $b->getRecipient(), (new TEmailBounceParser())->parse($shallow)));
+	}
+
+	public function testRecipientBlocksAreLimitedAndDistinct()
+	{
+		// Audit R18 (ADV-2): 60k blocks each became a bounce and about six queries.
+		$blocks = str_repeat("Final-Recipient: rfc822; r@example.org\nAction: failed\nStatus: 5.1.1\n\n", 5000);
+		for ($i = 0; $i < 300; $i++) {
+			$blocks .= "Final-Recipient: rfc822; r{$i}@example.org\nAction: failed\nStatus: 5.1.1\n\n";
+		}
+		$message = "Content-Type: multipart/report; boundary=\"R\"\n\n--R\nContent-Type: message/delivery-status\n\nReporting-MTA: dns; x\n\n"
+			. $blocks . "--R\nContent-Type: text/rfc822-headers\n\nMessage-ID: <id@example.com>\n\n--R--\n";
+		$bounces = (new TEmailBounceParser())->parse($message);
+		$this->assertSame(['r@example.org'], array_map(fn (TEmailBounce $b) => $b->getRecipient(), $bounces), 'the blocks past MAX_RECIPIENTS are not read, and a recipient counts once');
+
+		$distinct = "Content-Type: message/delivery-status\n\n";
+		for ($i = 0; $i < 300; $i++) {
+			$distinct .= "Final-Recipient: rfc822; r{$i}@example.org\nAction: failed\n\n";
+		}
+		$this->assertCount(TEmailBounceParser::MAX_RECIPIENTS, (new TEmailBounceParser())->parse($distinct));
+	}
+
+	public function testFailedRecipientsAreLimitedAndDistinct()
+	{
+		$list = implode(', ', array_merge(['a@example.com', 'a@example.com'], array_map(fn ($i) => "r{$i}@example.com", range(1, 300))));
+		$bounces = (new TEmailBounceParser())->parse("X-Failed-Recipients: {$list}\n\nFailed.");
+		$this->assertCount(TEmailBounceParser::MAX_RECIPIENTS - 1, $bounces);
+		$this->assertSame('a@example.com', $bounces[0]->getRecipient());
+		$this->assertSame('r1@example.com', $bounces[1]->getRecipient());
+	}
 }

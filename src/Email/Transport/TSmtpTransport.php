@@ -38,8 +38,9 @@ use Prado\TPropertyValue;
  * | `smtp://host?encryption=none` | none | 25 |
  *
  * The DSN query also takes `auth` ({@see TSmtpAuthMechanism}), `token` (an OAuth 2
- * access token), `verify` (0 turns certificate verification off), and `timeout`
- * (seconds).  The user name, password, and token are URL encoded.
+ * access token), `verify` (0 turns certificate verification off), `timeout`
+ * (seconds), and `replytimeout` (seconds a whole reply may take).  The user name,
+ * password, and token are URL encoded.
  *
  * The transport authenticates when a {@see setUsername Username} is set.  The
  * connection stays open between emails and is reset with RSET; {@see close} sends QUIT.
@@ -88,6 +89,9 @@ class TSmtpTransport extends TEmailTransport
 
 	/** @var float the connect and read timeout in seconds. */
 	private float $_timeout = 30.0;
+
+	/** @var float the seconds a whole reply may take; 0 for the default of the connection. */
+	private float $_replyTimeout = 0.0;
 
 	/** @var bool whether the server certificate is verified. */
 	private bool $_verifyPeer = true;
@@ -190,6 +194,7 @@ class TSmtpTransport extends TEmailTransport
 		$encryption = $this->getEncryption();
 		if (!$connection->getIsOpen()) {
 			$connection->setTimeout($this->getTimeout());
+			$connection->setReplyTimeout($this->getReplyTimeout());
 			$connection->setVerifyPeer($this->getVerifyPeer());
 			$connection->open($host, $this->getPort(), $encryption === TEmailEncryption::Ssl);
 		}
@@ -386,6 +391,9 @@ class TSmtpTransport extends TEmailTransport
 		if (isset($query['timeout'])) {
 			$this->setTimeout($query['timeout']);
 		}
+		if (isset($query['replytimeout'])) {
+			$this->setReplyTimeout($query['replytimeout']);
+		}
 	}
 
 	/**
@@ -518,6 +526,22 @@ class TSmtpTransport extends TEmailTransport
 	public function setTimeout($value)
 	{
 		$this->_timeout = max(1.0, TPropertyValue::ensureFloat($value));
+	}
+
+	/**
+	 * @return float the seconds a whole reply of the server may take; 0 for 4 times the Timeout. Defaults to 0.
+	 */
+	public function getReplyTimeout(): float
+	{
+		return $this->_replyTimeout;
+	}
+
+	/**
+	 * @param float|string $value the seconds a whole reply of the server may take, which bounds a server that sends slowly; 0 for 4 times the Timeout.
+	 */
+	public function setReplyTimeout($value)
+	{
+		$this->_replyTimeout = max(0.0, TPropertyValue::ensureFloat($value));
 	}
 
 	/**

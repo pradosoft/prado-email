@@ -30,6 +30,17 @@ use Prado\Exceptions\TInvalidDataValueException;
  * quotes and angle brackets.  An internationalized domain is converted to its
  * ASCII form; a non-ASCII local part is rejected because SMTPUTF8 is not supported.
  *
+ * The address must have the shape of an Internet address (RFC 5321, 5322):
+ *
+ * | Part | Rule |
+ * |---|---|
+ * | local part | a dot-atom of at most 64 characters: atoms of letters, digits, and the symbols of an RFC 5322 atom, joined by single dots |
+ * | domain | labels of 1 to 63 letters, digits, and hyphens that do not begin or end with a hyphen, joined by single dots, at most 253 characters in ASCII |
+ * | address | at most 254 characters |
+ *
+ * A quoted local part, an address literal such as "[192.0.2.1]", and a domain with
+ * a trailing dot are rejected, though some servers take them.
+ *
  * @author Brad Anderson <belisoful@icloud.com>
  * @since 1.0.0
  */
@@ -37,6 +48,21 @@ class TEmailAddress implements \Stringable
 {
 	/** The characters that an address part cannot contain. */
 	protected const INVALID_PART = '/[\s<>()\[\]\\\\,;:@"\x00-\x1F\x7F]/';
+
+	/** A local part: a dot-atom. */
+	protected const LOCAL_PART = '/^[A-Za-z0-9!#$%&\'*+\/=?^_`{|}~\-]+(\.[A-Za-z0-9!#$%&\'*+\/=?^_`{|}~\-]+)*$/';
+
+	/** A domain in ASCII: labels of letters, digits, and inner hyphens. */
+	protected const DOMAIN = '/^[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*$/';
+
+	/** The most characters of a local part. */
+	public const MAX_LOCAL_LENGTH = 64;
+
+	/** The most characters of a domain in ASCII. */
+	public const MAX_DOMAIN_LENGTH = 253;
+
+	/** The most characters of an address. */
+	public const MAX_ADDRESS_LENGTH = 254;
 
 	/** @var string the address, "local@domain". */
 	private string $_address;
@@ -154,7 +180,7 @@ class TEmailAddress implements \Stringable
 	}
 
 	/**
-	 * Validates an address and converts an internationalized domain to ASCII.
+	 * Validates the characters and shape of an address and converts an internationalized domain to ASCII.
 	 * @param string $address the address.
 	 * @throws TInvalidDataValueException when the address is invalid.
 	 * @return string the address.
@@ -180,6 +206,10 @@ class TEmailAddress implements \Stringable
 				throw new TInvalidDataValueException('emailaddress_invalid', $address);
 			}
 			$domain = $ascii;
+		}
+		if (strlen($local) > static::MAX_LOCAL_LENGTH || strlen($domain) > static::MAX_DOMAIN_LENGTH || strlen($local) + 1 + strlen($domain) > static::MAX_ADDRESS_LENGTH
+			|| !preg_match(static::LOCAL_PART, $local) || !preg_match(static::DOMAIN, $domain)) {
+			throw new TInvalidDataValueException('emailaddress_invalid', $address);
 		}
 		return $local . '@' . $domain;
 	}

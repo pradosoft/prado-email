@@ -51,7 +51,7 @@ The package declares its class map, message files, and module class in `composer
 |---|---|
 | `<transport class="...">` | the one transport; `TMailTransport` by default |
 | `StoreID` | the `IEmailStore` module that logs and queues emails |
-| `<service id="...">` | the tracking service; `ServiceUrl` builds its URLs outside a web request |
+| `<service id="...">` | the tracking service; it requires `ServiceUrl`, where its URLs start |
 | `<emails>` | property rules by email path, such as `Help/*` |
 | `SendMode` | `Immediate`, `Deferred`, or `Queued` |
 | `WakeCron`, `CronID` | a queued email wakes the `TDbCronManager` |

@@ -19,14 +19,17 @@ use Prado\Email\TEmailAddress;
 use Prado\Email\TEmailFile;
 use Prado\Email\TEmailStatus;
 use Prado\Exceptions\TConfigurationException;
+use Prado\Exceptions\TDbException;
 use Prado\Exceptions\TInvalidDataValueException;
 use Prado\Exceptions\TInvalidOperationException;
+use Prado\Prado;
 use Prado\Security\Permissions\IPermissions;
 use Prado\Security\Permissions\TPermissionEvent;
 use Prado\Security\Permissions\TUserOwnerRule;
 use Prado\TPropertyValue;
 use Prado\Util\Clock\TApplicationClockAwareTrait;
 use Prado\Util\TDbModule;
+use Prado\Util\TMultibyteString;
 
 /**
  * TDbEmailStore class.
@@ -58,6 +61,30 @@ use Prado\Util\TDbModule;
  *
  * A bounce is matched to an email by its Message-ID and to a recipient of that
  * email, so a forged bounce cannot suppress an address the application did not write to.
+ * A bounce is not authenticated: every recipient of an email sees its Message-ID, and
+ * anyone can mail the bounce address.  So a permanent bounce suppresses the address only
+ * when the address has permanent bounces from {@see setBounceThreshold BounceThreshold}
+ * different emails, 2 by default.  A co-recipient who forges a bounce from the one
+ * email it shared does not suppress the other recipients, and a dead address receives
+ * one more email before it is suppressed.  A bounce whose recipient is not a recipient
+ * of the email is not recorded, even when the email had one recipient; a mail server
+ * that rewrites the recipient, such as for a forwarding alias, reports such a bounce.
+ * A bounce is not authenticated; per-recipient VERP Return-Paths would do that and
+ * are not built.
+ *
+ * Every free-text value is fitted to its column by {@see fitText} before it is
+ * written: invalid UTF-8 becomes U+FFFD, NUL characters are removed, and a value
+ * longer than its column is cut to whole characters.  PostgreSQL and MySQL in strict
+ * mode reject such values, and MySQL without strict mode cuts them silently.  The
+ * content columns are fitted only for a UTF-8 email, since a store cannot convert
+ * another character set.  A stored row can differ from the email that was sent,
+ * such as a shorter error text; the email itself is sent unchanged.
+ *
+ * A queued email keeps the content of the files it attached by path, since the path,
+ * such as an upload, may be gone when cron sends it.  The row is as large as its files.
+ *
+ * A queued row that cannot be rebuilt, such as one written by an older version, is
+ * marked Failed when it is claimed, and the queue goes on with the next.
  *
  * @author Brad Anderson <belisoful@icloud.com>
  * @since 1.0.0
@@ -75,8 +102,17 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 	/** The permission to delete from the email log. */
 	public const PERM_EMAIL_LOG_DELETE = 'email_log_delete';
 
-	/** The longest stored error text. */
+	/** The longest stored error text, in characters. */
 	protected const MAX_ERROR_LENGTH = 2000;
+
+	/** The lengths of the VARCHAR columns that hold free text, in characters. */
+	protected const COLUMN_LENGTHS = [
+		'rfc_message_id' => 255,
+		'username' => 127,
+		'address' => 320,
+		'bounce_status' => 16,
+		'bounce_action' => 16,
+	];
 
 	/** @var string the prefix of the table names. */
 	private string $_tablePrefix = 'email_';
@@ -98,6 +134,9 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 
 	/** @var int the seconds after which a claim is stale. */
 	private int $_claimTimeout = 900;
+
+	/** @var int the emails with a permanent bounce of an address that suppress it. */
+	private int $_bounceThreshold = 2;
 
 	/**
 	 * Initializes the module.
@@ -131,30 +170,18 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 	{
 		$this->ensureTables();
 		$now = $this->getClock()->time();
-		$address = fn (?TEmailAddress $a) => $a === null ? null : [$a->getAddress(), $a->getName()];
-		$data = [
-			'from' => $address($email->getFrom()),
-			'sender' => $address($email->getSender()),
-			'returnPath' => $address($email->getReturnPath()),
-			'replyTo' => array_map($address, $email->getReplyTo()),
-			'date' => $email->getDate(),
-			'priority' => $email->getPriority(),
-			'charset' => $email->getCharset(),
-			'headers' => $email->getHeaders(),
-			'files' => array_map(fn (TEmailFile $file) => $file->toArray(), $email->getFiles()),
-			'links' => $email->getTrackedLinks(),
-		];
+		$content = fn (?string $value) => $this->fitContent($email, $value);
 		$transaction = $this->getDbConnection()->beginTransaction();
 		try {
 			$this->getTableGateway($this->getTableName('messages'))->insert([
 				'tracking_id' => $email->getTrackingId(),
-				'rfc_message_id' => $email->getMessageId(),
-				'username' => $email->getUsername(),
+				'rfc_message_id' => $this->fitText($email->getMessageId(), self::COLUMN_LENGTHS['rfc_message_id']),
+				'username' => $this->fitText($email->getUsername(), self::COLUMN_LENGTHS['username']),
 				'list_name' => $email->getList(),
-				'subject' => $email->getSubject(),
-				'html_body' => $email->getHtml(),
-				'text_body' => $email->getText(),
-				'data' => json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE),
+				'subject' => $content($email->getSubject()),
+				'html_body' => $content($email->getHtml()),
+				'text_body' => $content($email->getText()),
+				'data' => $this->encodeData($email, $status === TEmailStatus::Queued),
 				'secure' => $email->getSecure() ? 1 : 0,
 				'status' => $status,
 				'attempts' => 0,
@@ -170,9 +197,9 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 				foreach ($addresses as $recipient) {
 					$recipients->insert([
 						'message_id' => $messageId,
-						'address' => $recipient->getAddress(),
-						'address_key' => strtolower($recipient->getAddress()),
-						'display_name' => $recipient->getName(),
+						'address' => $this->fitText($recipient->getAddress(), self::COLUMN_LENGTHS['address']),
+						'address_key' => $this->fitText(strtolower($recipient->getAddress()), self::COLUMN_LENGTHS['address']),
+						'display_name' => $this->fitText($recipient->getName()),
 						'kind' => $kind,
 					]);
 				}
@@ -182,6 +209,71 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 			$transaction->rollback();
 			throw $e;
 		}
+	}
+
+	/**
+	 * Encodes the "data" column of an email: the addresses and fields that have no column of their own.
+	 * @param TEmailMessage $email the final email.
+	 * @param bool $withContent whether a file attached by path is stored with its content, for an email sent later.
+	 * @return string the JSON of the data.
+	 */
+	protected function encodeData(TEmailMessage $email, bool $withContent): string
+	{
+		$address = fn (?TEmailAddress $a) => $a === null ? null : [$a->getAddress(), $a->getName()];
+		$file = fn (TEmailFile $file) => ($withContent && $file->getPath() !== null)
+			? TEmailFile::fromData($file->getContent(), $file->getName(), $file->getMimeType())->withContentId($file->getContentId())->toArray()
+			: $file->toArray();
+		$data = [
+			'from' => $address($email->getFrom()),
+			'sender' => $address($email->getSender()),
+			'returnPath' => $address($email->getReturnPath()),
+			'replyTo' => array_map($address, $email->getReplyTo()),
+			'date' => $email->getDate(),
+			'priority' => $email->getPriority(),
+			'charset' => $email->getCharset(),
+			'headers' => $email->getHeaders(),
+			'files' => array_map($file, $email->getFiles()),
+			'links' => $email->getTrackedLinks(),
+		];
+		return json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+	}
+
+	/**
+	 * Fits a free-text value to its column: invalid UTF-8 sequences become U+FFFD, NUL
+	 * characters are removed, and the value is cut to whole characters.
+	 * @param ?string $value the value.
+	 * @param int $length the most characters of the column; 0 for no limit.
+	 * @return ?string the value that the column takes, null for null.
+	 */
+	protected function fitText(?string $value, int $length = 0): ?string
+	{
+		if ($value === null) {
+			return null;
+		}
+		if (preg_match('//u', $value) !== 1) {
+			$value = preg_replace_callback(
+				'/[\x00-\x7F]+|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2}|(.)/s',
+				fn (array $match) => isset($match[1]) ? "\u{FFFD}" : $match[0],
+				$value
+			);
+		}
+		$value = str_replace("\0", '', $value);
+		if ($length > 0 && strlen($value) > $length) {
+			$value = TMultibyteString::substr(TMultibyteString::cut($value, 0, $length * 4), 0, $length);
+		}
+		return $value;
+	}
+
+	/**
+	 * Fits a content value, the Subject, Html, or Text, to its column.  Content in
+	 * another character set than UTF-8 is stored as it is.
+	 * @param TEmailMessage $email the email of the content.
+	 * @param ?string $value the content.
+	 * @return ?string the value that the column takes.
+	 */
+	protected function fitContent(TEmailMessage $email, ?string $value): ?string
+	{
+		return strcasecmp($email->getCharset(), 'UTF-8') === 0 ? $this->fitText($value) : $value;
 	}
 
 	/**
@@ -215,13 +307,33 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 		}
 		$emails = [];
 		foreach ($this->getTableGateway($this->getTableName('messages'))->findAll($criteria)->readAll() as $row) {
-			if ($this->claim('message_id = :id', [':id' => (int) $row['message_id']])) {
-				$email = $this->createEmail($row);
-				$email->setStatus(TEmailStatus::Sending);
-				$emails[] = $email;
+			if (!$this->claim('message_id = :id', [':id' => (int) $row['message_id']])) {
+				continue;
 			}
+			try {
+				$email = $this->createEmail($row);
+			} catch (\Throwable $e) {
+				$this->failRow((string) $row['tracking_id'], $e->getMessage());
+				continue;
+			}
+			$email->setStatus(TEmailStatus::Sending);
+			$emails[] = $email;
 		}
 		return $emails;
+	}
+
+	/**
+	 * Marks a claimed row Failed that cannot be rebuilt into an email.
+	 * @param string $trackingId the tracking ID of the row.
+	 * @param string $error the reason the row cannot be rebuilt.
+	 */
+	protected function failRow(string $trackingId, string $error): void
+	{
+		Prado::error('Stored email ' . $trackingId . ' cannot be rebuilt and is marked failed: ' . $error, static::class);
+		$this->execute(
+			'UPDATE ' . $this->getTableName('messages') . ' SET status = :status, attempts = attempts + 1, error_text = :error, next_attempt_time = NULL, claim_token = NULL, claimed_time = NULL WHERE tracking_id = :id',
+			[':status' => TEmailStatus::Failed, ':error' => $this->fitText($error, self::MAX_ERROR_LENGTH), ':id' => $trackingId]
+		);
 	}
 
 	/**
@@ -253,7 +365,9 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 
 	/**
 	 * Records a failed delivery attempt.  A transient failure below MaxAttempts
-	 * returns the email to the queue with a delay that doubles with each attempt.
+	 * returns the email to the queue with a delay that doubles with each attempt, and
+	 * the files it attached by path are stored with their content.  When the error text
+	 * cannot be written, the status is written without it, so the row never stays Sending.
 	 * @param TEmailMessage $email the email.
 	 * @param string $error the reason of the failure.
 	 * @param bool $transient whether a later attempt may succeed.
@@ -265,17 +379,37 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 		$attempts = 1 + (int) $this->queryScalar('SELECT attempts FROM ' . $this->getTableName('messages') . ' WHERE tracking_id = :id', [':id' => $email->getTrackingId()]);
 		$retry = $transient && $attempts < $this->getMaxAttempts();
 		$status = $retry ? TEmailStatus::Queued : TEmailStatus::Failed;
-		$this->execute(
-			'UPDATE ' . $this->getTableName('messages') . ' SET status = :status, attempts = :attempts, error_text = :error, next_attempt_time = :next, claim_token = NULL, claimed_time = NULL WHERE tracking_id = :id',
-			[
-				':status' => $status,
-				':attempts' => $attempts,
-				':error' => substr($error, 0, self::MAX_ERROR_LENGTH),
-				':next' => $retry ? $this->getClock()->time() + $this->getRetryDelay() * (2 ** ($attempts - 1)) : null,
-				':id' => $email->getTrackingId(),
-			]
-		);
+		$parameters = [
+			':status' => $status,
+			':attempts' => $attempts,
+			':next' => $retry ? $this->getClock()->time() + $this->getRetryDelay() * (2 ** ($attempts - 1)) : null,
+			':id' => $email->getTrackingId(),
+		];
+		$sql = 'UPDATE ' . $this->getTableName('messages') . ' SET status = :status, attempts = :attempts, error_text = :error, next_attempt_time = :next, claim_token = NULL, claimed_time = NULL WHERE tracking_id = :id';
+		try {
+			$this->execute($sql, $parameters + [':error' => $this->fitText($error, self::MAX_ERROR_LENGTH)]);
+		} catch (TDbException $e) {
+			Prado::error('The error of email ' . $email->getTrackingId() . ' is not stored: ' . $e->getMessage(), static::class);
+			$this->execute($sql, $parameters + [':error' => null]);
+		}
+		if ($retry && $this->hasPathFiles($email)) {
+			$this->execute('UPDATE ' . $this->getTableName('messages') . ' SET data = :data WHERE tracking_id = :id', [':data' => $this->encodeData($email, true), ':id' => $email->getTrackingId()]);
+		}
 		return $status;
+	}
+
+	/**
+	 * @param TEmailMessage $email the email.
+	 * @return bool whether the email has a file attached by path.
+	 */
+	protected function hasPathFiles(TEmailMessage $email): bool
+	{
+		foreach ($email->getFiles() as $file) {
+			if ($file->getPath() !== null) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -362,12 +496,19 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 	/**
 	 * Rebuilds a stored email.
 	 * @param string $trackingId the tracking ID.
-	 * @return ?TEmailMessage the final email with its stored Status, null when it is unknown.
+	 * @return ?TEmailMessage the final email with its stored Status, null when it is unknown or its row cannot be rebuilt.
 	 */
 	public function getEmail(string $trackingId): ?TEmailMessage
 	{
-		$row = $this->findMessage('tracking_id = :id', [':id' => $trackingId]);
-		return $row === null ? null : $this->createEmail($row);
+		if (($row = $this->findMessage('tracking_id = :id', [':id' => $trackingId])) === null) {
+			return null;
+		}
+		try {
+			return $this->createEmail($row);
+		} catch (TInvalidDataValueException $e) {
+			Prado::warning('Stored email ' . $trackingId . ' cannot be rebuilt: ' . $e->getMessage(), static::class);
+			return null;
+		}
 	}
 
 	/**
@@ -446,8 +587,9 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 
 	/**
 	 * Records a bounce on the recipient of the email it reports.  The email is found
-	 * by Message-ID; the recipient is the bounced address, or the only recipient of
-	 * the email.  A permanent bounce suppresses the address for every email.
+	 * by Message-ID, and the bounced address must be one of its recipients.  The address
+	 * is suppressed for every email when it has permanent bounces from
+	 * {@see getBounceThreshold BounceThreshold} different emails.
 	 * @param TEmailBounce $bounce the bounce of one recipient.
 	 * @return ?array the info of the email with "suppressed", the suppressed address or null; null when no email and recipient match.
 	 */
@@ -460,9 +602,6 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 		$info = $this->createInfo($row);
 		$key = strtolower(trim($bounce->getRecipient()));
 		$matches = array_values(array_filter($info['recipients'], fn (array $recipient) => strtolower($recipient['address']) === $key));
-		if (!$matches && count($info['recipients']) === 1) {
-			$matches = $info['recipients'];
-		}
 		if (!$matches) {
 			return null;
 		}
@@ -470,9 +609,9 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 		$this->execute(
 			'UPDATE ' . $this->getTableName('recipients') . ' SET bounce_status = :status, bounce_action = :action, bounce_diagnostic = :diagnostic, bounced_time = :now WHERE message_id = :message AND address_key = :address',
 			[
-				':status' => substr($bounce->getStatus(), 0, 16),
-				':action' => substr($bounce->getAction(), 0, 16),
-				':diagnostic' => substr($bounce->getDiagnosticCode(), 0, self::MAX_ERROR_LENGTH),
+				':status' => $this->fitText($bounce->getStatus(), self::COLUMN_LENGTHS['bounce_status']),
+				':action' => $this->fitText($bounce->getAction(), self::COLUMN_LENGTHS['bounce_action']),
+				':diagnostic' => $this->fitText($bounce->getDiagnosticCode(), self::MAX_ERROR_LENGTH),
 				':now' => $this->getClock()->time(),
 				':message' => (int) $row['message_id'],
 				':address' => $address,
@@ -480,11 +619,26 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 		);
 		$info = $this->createInfo($row);
 		$info['suppressed'] = null;
-		if ($bounce->getIsPermanent()) {
+		if ($bounce->getIsPermanent() && $this->countPermanentBounces($address) >= $this->getBounceThreshold()) {
 			$this->addSuppression($address, TEmailSuppressionReason::Bounce, '', $info['tracking_id']);
 			$info['suppressed'] = $address;
 		}
 		return $info;
+	}
+
+	/**
+	 * Counts the stored emails on which an address has a permanent bounce, as
+	 * {@see TEmailBounce::getIsPermanent} defines it.
+	 * @param string $address the address in lower case.
+	 * @return int the number of emails.
+	 */
+	protected function countPermanentBounces(string $address): int
+	{
+		return (int) $this->queryScalar(
+			'SELECT COUNT(DISTINCT message_id) FROM ' . $this->getTableName('recipients')
+			. " WHERE address_key = :address AND bounce_status IS NOT NULL AND (bounce_status LIKE '5%' OR (LOWER(bounce_action) = 'failed' AND bounce_status NOT LIKE '4%'))",
+			[':address' => $address]
+		);
 	}
 
 	/**
@@ -679,8 +833,10 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 	}
 
 	/**
-	 * Rebuilds the email of a message row.
+	 * Rebuilds the email of a message row.  The stored content is final, so its
+	 * placeholders are not replaced again.
 	 * @param array $row the message row.
+	 * @throws TInvalidDataValueException when a stored value is no longer valid.
 	 * @return TEmailMessage the final email with its stored Status.
 	 */
 	protected function createEmail(array $row): TEmailMessage
@@ -715,7 +871,7 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 				default => $email->addTo($address),
 			};
 		}
-		$email->finalize();
+		$email->markFinal();
 		$email->setStatus($row['status']);
 		$email->setError($row['error_text']);
 		return $email;
@@ -840,7 +996,7 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 				message_id INTEGER NOT NULL,
 				address VARCHAR(320) NOT NULL,
 				address_key VARCHAR(320) NOT NULL,
-				display_name VARCHAR(255) NULL,
+				display_name ' . $text . ' NULL,
 				kind VARCHAR(3) NOT NULL,
 				bounce_status VARCHAR(16) NULL,
 				bounce_action VARCHAR(16) NULL,
@@ -987,5 +1143,24 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 	public function setClaimTimeout($value)
 	{
 		$this->_claimTimeout = max(1, TPropertyValue::ensureInteger($value));
+	}
+
+	/**
+	 * @return int the number of different emails with a permanent bounce of an address that suppress it. Defaults to 2.
+	 */
+	public function getBounceThreshold(): int
+	{
+		return $this->_bounceThreshold;
+	}
+
+	/**
+	 * Sets the number of different emails with a permanent bounce of an address that
+	 * suppress it.  1 suppresses on the first bounce, which a recipient of a shared email
+	 * can forge for the other recipients.
+	 * @param int|string $value the number of emails, at least 1.
+	 */
+	public function setBounceThreshold($value)
+	{
+		$this->_bounceThreshold = max(1, TPropertyValue::ensureInteger($value));
 	}
 }

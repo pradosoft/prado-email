@@ -138,6 +138,7 @@ class TShellEmailActionTest extends TestCase
 
 	public function testBounceFromStandardInputAndFile()
 	{
+		$this->_store->setBounceThreshold(1);
 		$email = $this->email();
 		$this->_module->sendEmail($email);
 		$bounce = "X-Failed-Recipients: ann@example.com\r\nIn-Reply-To: <" . $email->getMessageId() . ">\r\nSubject: Mail delivery failed\r\n\r\nFailed.";
@@ -190,5 +191,42 @@ class TShellEmailActionTest extends TestCase
 		$this->_action->setEmailModule(null);
 		$this->assertNull($this->_action->getEmailModule());
 		$this->assertStringContainsString('is not found', $this->_output->flush());
+	}
+
+	public function testEscape()
+	{
+		$this->assertSame('plain text, é ✓', TShellEmailAction::escape('plain text, é ✓'));
+		$this->assertSame("a\tb\nc", TShellEmailAction::escape("a\tb\r\nc"));
+		$this->assertSame('\x1b]0;title\x07\x1b[2J\x0d\x7f', TShellEmailAction::escape("\x1b]0;title\x07\x1b[2J\r\x7f"));
+		$this->assertSame('\u{009B}31m \u{2028} \u{2029}', TShellEmailAction::escape("\u{9B}31m \u{2028} \u{2029}"));
+		$this->assertSame('bad \x9b31m \xff', TShellEmailAction::escape("bad \x9B31m \xFF"), 'every high byte of text that is not UTF-8 is escaped');
+	}
+
+	public function testOutsiderTextCannotDriveTheTerminal()
+	{
+		// Audit R15 (ADV-5): ESC sequences in a Subject value and a bounce diagnostic reached the terminal.
+		$email = $this->email();
+		$email->setSubject('Welcome {{NAME}}');
+		$email->setText("Hi \x1b]52;c;Y2xpcA==\x07");
+		$email->setData(['NAME' => "\x1b]0;SECRET-TITLE\x07\x1b[2JSECRET-SUBJECT"]);
+		$this->_module->sendEmail($email);
+		$bounce = "Content-Type: multipart/report; boundary=\"R\"\r\n\r\n--R\r\nContent-Type: message/delivery-status\r\n\r\nReporting-MTA: dns; x\r\n\r\n"
+			. "Final-Recipient: rfc822; ann@example.com\r\nAction: failed\r\nStatus: 5.1.1\r\nDiagnostic-Code: smtp; 550 \x1b]0;T\x07\x1b[31mSECRET-ANSI\r\n\r\n"
+			. "--R\r\nContent-Type: text/rfc822-headers\r\n\r\nMessage-ID: <" . $email->getMessageId() . ">\r\n\r\n--R--\r\n";
+		fwrite($this->_input, $bounce);
+		rewind($this->_input);
+		$this->_action->actionBounce(['email/bounce']);
+		$this->_action->actionLog(['email/log']);
+		$this->_action->actionShow(['email/show', $email->getTrackingId()]);
+		$output = $this->_output->flush();
+		foreach (['SECRET-TITLE', 'SECRET-SUBJECT', 'SECRET-ANSI'] as $canary) {
+			$this->assertStringContainsString($canary, $output);
+		}
+		$this->assertStringNotContainsString("\x1b]", $output);
+		$this->assertStringNotContainsString("\x07", $output);
+		$this->assertStringNotContainsString("\x1b[2J", $output);
+		$this->assertStringNotContainsString("\x1b[31mSECRET", $output);
+		$this->assertStringContainsString('\x1b]0;SECRET-TITLE\x07\x1b[2JSECRET-SUBJECT', $output);
+		$this->assertStringContainsString('Hi \x1b]52;c;Y2xpcA==\x07', $output);
 	}
 }

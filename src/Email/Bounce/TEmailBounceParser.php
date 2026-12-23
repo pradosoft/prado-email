@@ -26,6 +26,19 @@ namespace Prado\Email\Bounce;
  * Message-ID of the returned headers (`text/rfc822-headers` or `message/rfc822`), and
  * the bounce's In-Reply-To or References header.
  *
+ * Anyone can send a message to the bounce address, so the parser bounds its work.
+ * It scans the message by offsets without copying its parts, and it decodes only the
+ * first delivery-status part and the first returned headers.
+ *
+ * | Limit | Value | Past it |
+ * |---|---|---|
+ * | {@see MAX_PARTS} | MIME parts read | the rest of the message is not read |
+ * | {@see MAX_DEPTH} | multipart nesting | a deeper multipart is not read |
+ * | {@see MAX_RECIPIENTS} | bounces from one message, each recipient once | the rest are dropped |
+ *
+ * A DSN has two or three parts and names few recipients, so a genuine bounce is
+ * within the limits.
+ *
  * @author Brad Anderson <belisoful@icloud.com>
  * @since 1.0.0
  */
@@ -33,6 +46,21 @@ class TEmailBounceParser
 {
 	/** DSN actions that are bounces. */
 	public const BOUNCE_ACTIONS = ['failed', 'delayed'];
+
+	/** The most MIME parts read from one message. */
+	public const MAX_PARTS = 100;
+
+	/** The deepest multipart nesting read; the message itself is depth 0. */
+	public const MAX_DEPTH = 5;
+
+	/** The most bounces read from one message. */
+	public const MAX_RECIPIENTS = 100;
+
+	/** The content types of a delivery-status part. */
+	protected const STATUS_TYPES = ['message/delivery-status', 'message/global-delivery-status'];
+
+	/** The content types of a part that returns the headers of the original message. */
+	protected const RETURNED_TYPES = ['text/rfc822-headers', 'message/rfc822', 'message/global', 'message/global-headers'];
 
 	/**
 	 * Parses a raw message.
@@ -42,36 +70,118 @@ class TEmailBounceParser
 	public function parse(string $message): array
 	{
 		$message = str_replace(["\r\n", "\r"], "\n", $message);
-		[$headers, $body] = static::splitMessage($message);
-		$parts = $this->collectParts($headers, $body);
-		$status = null;
-		$returnedHeaders = null;
-		foreach ($parts as [$type, $partHeaders, $content]) {
-			if ($status === null && in_array($type, ['message/delivery-status', 'message/global-delivery-status'], true)) {
-				$status = $content;
-			} elseif ($returnedHeaders === null && in_array($type, ['text/rfc822-headers', 'message/rfc822', 'message/global', 'message/global-headers'], true)) {
-				$returnedHeaders = static::splitMessage($content)[0];
-			}
-		}
-		$originalId = (string) ($returnedHeaders['message-id'][0] ?? '');
+		$end = strlen($message);
+		[$headers, $bodyStart] = static::readHeaders($message, 0, $end);
+		$found = ['status' => null, 'returned' => null];
+		$count = 0;
+		$this->findParts($message, $headers, $bodyStart, $end, 0, $found, $count);
+		$originalId = (string) ($found['returned']['message-id'][0] ?? '');
 		if ($originalId === '') {
 			$originalId = $this->getReplyMessageId($headers);
 		}
-		if ($status !== null) {
-			return $this->parseDeliveryStatus($status, $originalId);
+		if ($found['status'] !== null) {
+			return $this->parseDeliveryStatus($found['status'], $originalId);
 		}
-		return $this->parseFailedRecipients($headers, $body, $originalId);
+		return $this->parseFailedRecipients($headers, (string) substr($message, $bodyStart), $originalId);
 	}
 
 	/**
-	 * Reads the recipient blocks of a message/delivery-status part.
+	 * Finds the first delivery-status part and the first returned headers in an entity
+	 * of the message, within {@see MAX_PARTS} and {@see MAX_DEPTH}.
+	 * @param string $message the whole message with "\n" line endings.
+	 * @param array $headers the headers of the entity.
+	 * @param int $start the offset of the body of the entity.
+	 * @param int $end the offset after the body of the entity.
+	 * @param int $depth the nesting depth of the entity.
+	 * @param array $found the "status" content and the "returned" headers found so far, by reference.
+	 * @param int $count the number of parts read so far, by reference.
+	 */
+	protected function findParts(string $message, array $headers, int $start, int $end, int $depth, array &$found, int &$count): void
+	{
+		$contentType = (string) ($headers['content-type'][0] ?? 'text/plain');
+		$type = strtolower(trim(explode(';', $contentType)[0]));
+		$boundary = static::getHeaderParameter($contentType, 'boundary');
+		if (str_starts_with($type, 'multipart/') && $boundary !== null && $boundary !== '') {
+			if ($depth < static::MAX_DEPTH) {
+				$this->findMultipartParts($message, "\n--" . $boundary, $start, $end, $depth, $found, $count);
+			}
+			return;
+		}
+		if ($found['status'] === null && in_array($type, static::STATUS_TYPES, true)) {
+			$found['status'] = static::decodeContent((string) substr($message, $start, $end - $start), (string) ($headers['content-transfer-encoding'][0] ?? ''));
+		} elseif ($found['returned'] === null && in_array($type, static::RETURNED_TYPES, true)) {
+			$content = static::decodeContent((string) substr($message, $start, $end - $start), (string) ($headers['content-transfer-encoding'][0] ?? ''));
+			$found['returned'] = static::readHeaders($content, 0, strlen($content))[0];
+		}
+	}
+
+	/**
+	 * Reads the parts of a multipart body.
+	 * @param string $message the whole message with "\n" line endings.
+	 * @param string $delimiter the line break and "--" and the boundary.
+	 * @param int $start the offset of the multipart body.
+	 * @param int $end the offset after the multipart body.
+	 * @param int $depth the nesting depth of the multipart.
+	 * @param array $found the parts found so far, by reference.
+	 * @param int $count the number of parts read so far, by reference.
+	 */
+	protected function findMultipartParts(string $message, string $delimiter, int $start, int $end, int $depth, array &$found, int &$count): void
+	{
+		$length = strlen($delimiter);
+		$pos = strpos($message, $delimiter, max(0, $start - 1));
+		while ($pos !== false && $pos + $length <= $end && $count < static::MAX_PARTS) {
+			if (substr($message, $pos + $length, 2) === '--') {
+				return;
+			}
+			$lineEnd = strpos($message, "\n", $pos + $length);
+			if ($lineEnd === false || $lineEnd >= $end) {
+				return;
+			}
+			$next = strpos($message, $delimiter, $lineEnd);
+			$partEnd = ($next === false || $next > $end) ? $end : $next;
+			$count++;
+			[$partHeaders, $bodyStart] = static::readHeaders($message, $lineEnd + 1, $partEnd);
+			$this->findParts($message, $partHeaders, $bodyStart, $partEnd, $depth + 1, $found, $count);
+			if ($found['status'] !== null && $found['returned'] !== null) {
+				return;
+			}
+			$pos = $partEnd === $end ? false : $next;
+		}
+	}
+
+	/**
+	 * Reads the headers of an entity of a message, up to its first blank line.
+	 * @param string $message the message with "\n" line endings.
+	 * @param int $start the offset of the entity.
+	 * @param int $end the offset after the entity.
+	 * @return array{0: array, 1: int} the headers, lowercased names to lists of values, and the offset of the body.
+	 */
+	protected static function readHeaders(string $message, int $start, int $end): array
+	{
+		if ($start >= $end || $message[$start] === "\n") {
+			return [[], min($start + 1, $end)];
+		}
+		$pos = strpos($message, "\n\n", $start);
+		if ($pos === false || $pos >= $end) {
+			return [static::parseHeaders((string) substr($message, $start, $end - $start)), $end];
+		}
+		return [static::parseHeaders((string) substr($message, $start, $pos - $start)), $pos + 2];
+	}
+
+	/**
+	 * Reads the recipient blocks of a message/delivery-status part, at most
+	 * {@see MAX_RECIPIENTS}, each recipient once.
 	 * @param string $status the decoded delivery-status content.
 	 * @param string $originalId the Message-ID found outside the DSN.
 	 * @return TEmailBounce[] the failed and delayed recipients.
 	 */
 	protected function parseDeliveryStatus(string $status, string $originalId): array
 	{
-		$blocks = preg_split('/\n\s*\n/', trim($status));
+		$limit = static::MAX_RECIPIENTS + 1;
+		$blocks = preg_split('/\n\s*\n/', trim($status), $limit + 1);
+		if (count($blocks) > $limit) {
+			array_pop($blocks);
+		}
 		$perMessage = static::parseHeaders($blocks[0] ?? '');
 		if (!isset($perMessage['action']) && !isset($perMessage['final-recipient'])) {
 			array_shift($blocks);
@@ -79,17 +189,20 @@ class TEmailBounceParser
 		$originalId = (string) ($perMessage['x-original-message-id'][0] ?? $originalId);
 		$bounces = [];
 		foreach ($blocks as $block) {
+			if (count($bounces) >= static::MAX_RECIPIENTS) {
+				break;
+			}
 			$fields = static::parseHeaders($block);
 			$action = strtolower(trim((string) ($fields['action'][0] ?? '')));
 			if (!in_array($action, self::BOUNCE_ACTIONS, true)) {
 				continue;
 			}
 			$recipient = static::stripAddressType((string) ($fields['final-recipient'][0] ?? $fields['original-recipient'][0] ?? ''));
-			if ($recipient === '') {
+			if ($recipient === '' || isset($bounces[strtolower($recipient)])) {
 				continue;
 			}
 			$code = preg_match('/\b([245]\.\d{1,3}\.\d{1,3})\b/', (string) ($fields['status'][0] ?? ''), $m) ? $m[1] : ($action === 'delayed' ? '4.0.0' : '5.0.0');
-			$bounces[] = new TEmailBounce(
+			$bounces[strtolower($recipient)] = new TEmailBounce(
 				$recipient,
 				$action,
 				$code,
@@ -98,7 +211,7 @@ class TEmailBounceParser
 				static::stripAddressType((string) ($fields['remote-mta'][0] ?? ''))
 			);
 		}
-		return $bounces;
+		return array_values($bounces);
 	}
 
 	/**
@@ -111,7 +224,11 @@ class TEmailBounceParser
 	protected function parseFailedRecipients(array $headers, string $body, string $originalId): array
 	{
 		$list = implode(',', $headers['x-failed-recipients'] ?? []);
-		$recipients = array_filter(array_map('trim', explode(',', $list)));
+		$items = explode(',', $list, static::MAX_RECIPIENTS + 1);
+		if (count($items) > static::MAX_RECIPIENTS) {
+			array_pop($items);
+		}
+		$recipients = array_values(array_unique(array_filter(array_map('trim', $items))));
 		if (!$recipients) {
 			return [];
 		}
@@ -140,29 +257,6 @@ class TEmailBounceParser
 			return end($m[0]);
 		}
 		return '';
-	}
-
-	/**
-	 * Flattens a MIME tree into its leaf parts, decoded.
-	 * @param array $headers the headers of the entity.
-	 * @param string $body the body of the entity.
-	 * @param int $depth the nesting depth, limited to 10.
-	 * @return array list of [content type, headers, decoded content].
-	 */
-	protected function collectParts(array $headers, string $body, int $depth = 0): array
-	{
-		$contentType = (string) ($headers['content-type'][0] ?? 'text/plain');
-		$type = strtolower(trim(explode(';', $contentType)[0]));
-		$boundary = static::getHeaderParameter($contentType, 'boundary');
-		if (str_starts_with($type, 'multipart/') && $boundary !== null && $depth < 10) {
-			$parts = [];
-			foreach (static::splitMultipart($body, $boundary) as $part) {
-				[$partHeaders, $partBody] = static::splitMessage($part);
-				array_push($parts, ...$this->collectParts($partHeaders, $partBody, $depth + 1));
-			}
-			return $parts;
-		}
-		return [[$type, $headers, static::decodeContent($body, (string) ($headers['content-transfer-encoding'][0] ?? ''))]];
 	}
 
 	/**

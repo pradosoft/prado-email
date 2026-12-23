@@ -23,6 +23,9 @@ class TEmailTestServer
 	/** @var bool the result of a TLS handshake. */
 	public bool $tlsResult = true;
 
+	/** @var string[] the lines the server sends once the TLS handshake succeeds. */
+	public array $afterTls = [];
+
 	public function __construct()
 	{
 		[$client, $this->server] = TSocketStream::pair();
@@ -37,6 +40,10 @@ class TEmailTestServer
 			protected function enableCrypto(TSocketStream $stream): bool
 			{
 				$this->_test->tlsStarts++;
+				if ($this->_test->tlsResult) {
+					$this->_test->reply(...$this->_test->afterTls);
+					$this->_test->afterTls = [];
+				}
 				return $this->_test->tlsResult;
 			}
 		};
@@ -52,6 +59,15 @@ class TEmailTestServer
 		foreach ($lines as $line) {
 			$this->server->write($line . "\r\n");
 		}
+	}
+
+	/**
+	 * Queues lines that the server sends once the client completes the TLS handshake,
+	 * as a real server answers only over TLS after STARTTLS.
+	 */
+	public function replyAfterTls(string ...$lines): void
+	{
+		array_push($this->afterTls, ...$lines);
 	}
 
 	/**

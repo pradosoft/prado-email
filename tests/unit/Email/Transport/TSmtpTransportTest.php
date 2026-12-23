@@ -183,13 +183,31 @@ class TSmtpTransportTest extends TestCase
 		$test = new TEmailTestServer();
 		$transport = $this->transport($test, TEmailEncryption::StartTls);
 		$this->greet($test, 'STARTTLS');
-		$test->reply('220 go ahead', '250-smtp.example.com', '250 AUTH PLAIN');
-		$this->accept($test);
+		$test->reply('220 go ahead');
+		$test->replyAfterTls('250-smtp.example.com', '250 AUTH PLAIN', '250 sender ok', '250 recipient ok', '354 go ahead', '250 queued as 1');
 		$transport->send($this->email());
 		$this->assertSame(['EHLO client.example.com', 'STARTTLS', 'EHLO client.example.com', 'MAIL FROM:<shop@example.com>'], array_slice($test->receivedLines(), 0, 4));
 		$this->assertSame(1, $test->tlsStarts);
 		$this->assertTrue($test->client->getIsEncrypted());
 		$this->assertSame(['AUTH' => 'PLAIN'], $transport->getCapabilities());
+	}
+
+	public function testStartTlsRefusesRepliesInjectedBeforeTheHandshake()
+	{
+		$test = new TEmailTestServer();
+		$transport = $this->transport($test, TEmailEncryption::StartTls);
+		$this->greet($test, 'STARTTLS');
+		$test->reply('220 go ahead', '250-INJECTED-BEFORE-TLS', '250 AUTH PLAIN');
+		try {
+			$transport->send($this->email());
+			$this->fail('replies sent in plaintext before the TLS handshake are refused');
+		} catch (TEmailTransportException $e) {
+			$this->assertTrue($e->getIsTransient());
+			$this->assertStringContainsString('before the TLS handshake', $e->getMessage());
+		}
+		$this->assertSame(0, $test->tlsStarts);
+		$this->assertSame(['EHLO client.example.com', 'STARTTLS'], $test->receivedLines());
+		$this->assertFalse($test->client->getIsOpen());
 	}
 
 	public function testStartTlsNotOfferedIsPermanentFailure()

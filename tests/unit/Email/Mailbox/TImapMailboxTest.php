@@ -120,10 +120,26 @@ class TImapMailboxTest extends TestCase
 	{
 		$test = new TEmailTestServer();
 		$mailbox = $this->mailbox($test, TEmailEncryption::StartTls);
-		$test->reply('* OK ready', 'A0001 OK begin TLS', 'A0002 OK logged in', 'A0003 OK selected');
+		$test->reply('* OK ready', 'A0001 OK begin TLS');
+		$test->replyAfterTls('A0002 OK logged in', 'A0003 OK selected');
 		$mailbox->open();
 		$this->assertSame(1, $test->tlsStarts);
 		$this->assertSame('A0001 STARTTLS', $test->receivedLines()[0]);
+	}
+
+	public function testStartTlsRefusesPlaintextSentBeforeTheHandshake()
+	{
+		$test = new TEmailTestServer();
+		$mailbox = $this->mailbox($test, TEmailEncryption::StartTls);
+		$test->reply('* OK ready', 'A0001 OK begin TLS', 'A0002 OK logged in', 'A0003 OK selected');
+		try {
+			$mailbox->open();
+			$this->fail('plaintext after the STARTTLS reply is refused');
+		} catch (TNetworkException $e) {
+			$this->assertStringContainsString('before the TLS handshake', $e->getMessage());
+		}
+		$this->assertSame(0, $test->tlsStarts);
+		$this->assertFalse($test->client->getIsOpen());
 	}
 
 	public function testXOAuth2()
