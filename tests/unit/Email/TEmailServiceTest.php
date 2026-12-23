@@ -17,7 +17,7 @@ use Prado\Test\Unit\Email\Transport\TCaptureTransport;
  */
 class TEmailServiceTestRequest
 {
-	public function __construct(public array $items, public string $trackingId, public string $type = 'GET')
+	public function __construct(public array $items, public mixed $trackingId, public string $type = 'GET')
 	{
 	}
 
@@ -105,7 +105,7 @@ class TEmailServiceTest extends TestCase
 		$this->_module->sendEmail($this->_email);
 	}
 
-	private function request(array $items, ?string $id = null, string $type = 'GET', ?TEmailService $service = null): TEmailServiceTestResponse
+	private function request(array $items, mixed $id = null, string $type = 'GET', ?TEmailService $service = null): TEmailServiceTestResponse
 	{
 		$request = new TEmailServiceTestRequest($items, $id ?? $this->_email->getTrackingId(), $type);
 		$response = new TEmailServiceTestResponse();
@@ -195,6 +195,22 @@ class TEmailServiceTest extends TestCase
 		} catch (THttpException $e) {
 			$this->assertSame(404, $e->getStatusCode());
 		}
+	}
+
+	public function testArrayParametersAreUnknown()
+	{
+		// Audit R02 (I-4): "click[]=0" and "email[]=x" were a 500 from an "Array to string" warning.
+		foreach ([[['click' => ['0']], null], [[], ['x']], [['click' => '0'], [$this->_email->getTrackingId()]]] as [$items, $id]) {
+			try {
+				$this->request($items, $id);
+				$this->fail('an array parameter is an unknown email or link');
+			} catch (THttpException $e) {
+				$this->assertSame(404, $e->getStatusCode());
+			}
+		}
+		$response = $this->request(['open' => '1'], ['x']);
+		$this->assertSame('image/gif', $response->type, 'an open of an array ID still returns the image');
+		$this->assertSame(0, $this->info()['click_count']);
 	}
 
 	public function testView()

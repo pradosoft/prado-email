@@ -33,7 +33,6 @@ use Prado\TPropertyValue;
 use Prado\Util\Clock\TApplicationClockAwareTrait;
 use Prado\Util\Cron\TCronTaskInfo;
 use Prado\Util\Cron\TDbCronManager;
-use Prado\Web\THttpRequest;
 use Prado\Xml\TXmlElement;
 
 /**
@@ -91,8 +90,11 @@ use Prado\Xml\TXmlElement;
  * email on the web and records opens, clicks, and unsubscribes.  With it and a
  * store the module {@see getHasTracking has tracking}, and the email controls
  * build their links with {@see getTrackingUrl}.  {@see setServiceUrl ServiceUrl}
- * is the address of the application entry script; it must be set to render emails
- * outside a web request.
+ * is the address of the application entry script.  A module with a `<service>`
+ * requires it, and {@see init} throws without it.  The module never takes the
+ * address from the request: its Host header is the visitor's to choose, and a
+ * visitor who asks for an email to someone else, such as a password reset, would
+ * get its tracking ID, the credential of its links.
  * <code>
  * <module id="email" class="Prado\Email\TEmailModule" StoreID="emailstore"
  *     ServiceUrl="https://www.example.com/index.php">
@@ -229,7 +231,7 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 	 * elements, attaches {@see TEmailApplicationBehavior} to the application, and
 	 * registers the tracking service.
 	 * @param null|array|TXmlElement $config the module configuration.
-	 * @throws TConfigurationException when the transport configuration is invalid.
+	 * @throws TConfigurationException when the transport configuration is invalid, or a service is configured without a ServiceUrl.
 	 */
 	public function init($config)
 	{
@@ -242,6 +244,7 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 			}
 			$app->attachEventHandler('onEndRequest', [$this, 'endRequest']);
 			if ($this->_serviceProperties !== null) {
+				$this->getServiceUrl(); // throws when it is not set
 				$class = $this->_serviceProperties['class'] ?? TEmailService::class;
 				if (!is_a(Prado::usingClass($class) ?: $class, TEmailService::class, true)) {
 					throw new TConfigurationException('emailmodule_serviceclass_invalid', $class);
@@ -659,7 +662,7 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 	 * Removes the recipients that the store suppresses for the list of the email.
 	 * @param TEmailMessage $email the email.
 	 * @param IEmailStore $store the store.
-	 * @return bool whether a To or Cc recipient remains.
+	 * @return bool whether a To, Cc, or Bcc recipient remains.
 	 */
 	protected function applySuppression(TEmailMessage $email, IEmailStore $store): bool
 	{
@@ -670,7 +673,7 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 			$email->setCc(array_values(array_filter($email->getCc(), $keep)));
 			$email->setBcc(array_values(array_filter($email->getBcc(), $keep)));
 		}
-		return (bool) ($email->getTo() || $email->getCc());
+		return (bool) $email->getRecipients();
 	}
 
 	/**
@@ -898,7 +901,7 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 	 * Builds a URL of the tracking service.
 	 * @param ?string $trackingId the tracking ID of the email; null writes the placeholder that {@see TEmailMessage::finalize} replaces with it.
 	 * @param array $parameters the query parameters, e.g. ['click' => 2].
-	 * @throws TConfigurationException when the module has no service, or no ServiceUrl outside a web request.
+	 * @throws TConfigurationException when the module has no service or no ServiceUrl.
 	 * @return string the absolute URL.
 	 */
 	public function getTrackingUrl(?string $trackingId = null, array $parameters = []): string
@@ -929,27 +932,17 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 	}
 
 	/**
-	 * @throws TConfigurationException when it is not set and there is no web request.
-	 * @return string the absolute URL of the application entry script. Defaults to that of the current web request.
+	 * Returns the address of the application entry script that the tracking URLs use.
+	 * It is never taken from the request, whose Host header the visitor chooses.
+	 * @throws TConfigurationException when it is not set.
+	 * @return string the absolute URL of the application entry script.
 	 */
 	public function getServiceUrl(): string
 	{
-		if ($this->_serviceUrl !== null) {
-			return $this->_serviceUrl;
-		}
-		if (($url = $this->getRequestEntryUrl()) === null) {
+		if ($this->_serviceUrl === null) {
 			throw new TConfigurationException('emailmodule_serviceurl_required');
 		}
-		return $url;
-	}
-
-	/**
-	 * @return ?string the absolute URL of the entry script of the current web request, null on the command line.
-	 */
-	protected function getRequestEntryUrl(): ?string
-	{
-		$request = PHP_SAPI === 'cli' ? null : $this->getApplication()?->getRequest();
-		return $request instanceof THttpRequest ? $request->getBaseUrl() . $request->getApplicationUrl() : null;
+		return $this->_serviceUrl;
 	}
 
 	/**

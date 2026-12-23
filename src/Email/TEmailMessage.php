@@ -54,7 +54,8 @@ use Prado\Web\THtmlToText;
  * or Text, a "{{KEY}}" in it would be replaced like one of the template.
  *
  * {@see render} runs the Body once and {@see finalize} replaces the placeholders
- * once.  A clone made between the two shares the rendered content and gets its own
+ * once.  Line breaks and NUL characters that a value puts in the Subject or a header
+ * become spaces.  A store rebuilds a stored email with {@see markFinal}.  A clone made between the two shares the rendered content and gets its own
  * TrackingId and MessageId, which is how one template is sent to many recipients.
  *
  * @author Brad Anderson <belisoful@icloud.com>
@@ -221,7 +222,7 @@ class TEmailMessage extends \Prado\TComponent
 			$this->_text = THtmlToText::convert($this->_html);
 		}
 		$data = $this->getPlaceholderData();
-		$this->_subject = preg_replace('/[\r\n]+/', ' ', static::replacePlaceholders($this->_subject, $data, null));
+		$this->_subject = preg_replace('/[\r\n\x00]+/', ' ', static::replacePlaceholders($this->_subject, $data, null));
 		if ($this->_html !== null) {
 			$this->_html = static::replacePlaceholders($this->_html, $data, fn (string $value) => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE | ENT_HTML5, 'UTF-8'));
 		}
@@ -234,6 +235,17 @@ class TEmailMessage extends \Prado\TComponent
 		foreach ($this->_trackedLinks as $index => $url) {
 			$this->_trackedLinks[$index] = static::replacePlaceholders($url, $data, 'rawurlencode');
 		}
+		$this->_final = true;
+	}
+
+	/**
+	 * Marks the content as final without replacing placeholders.  A store calls it for
+	 * the content it stored final, so a value inserted when the email was finalized is
+	 * not searched for placeholders again.
+	 */
+	public function markFinal(): void
+	{
+		$this->_rendered = true;
 		$this->_final = true;
 	}
 

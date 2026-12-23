@@ -35,8 +35,9 @@ use Prado\TPropertyValue;
  * | `imap://user:password@host/INBOX?encryption=none` | none | 143 |
  *
  * The DSN path is the mailbox.  The query also takes `token` (an OAuth 2 access
- * token), `verify` (0 turns certificate verification off), and `timeout`
- * (seconds).  The user name and password are URL encoded.
+ * token), `verify` (0 turns certificate verification off), `timeout`
+ * (seconds), and `replytimeout` (seconds a whole reply may take).  The user name
+ * and password are URL encoded.
  *
  * With an {@see setAccessToken AccessToken} the mailbox authenticates with XOAUTH2,
  * which Gmail and Microsoft 365 require; otherwise it sends LOGIN.
@@ -79,6 +80,9 @@ class TImapMailbox extends \Prado\TComponent implements IEmailMailbox
 	/** @var float the connect and read timeout in seconds. */
 	private float $_timeout = 30.0;
 
+	/** @var float the seconds a whole reply may take; 0 for the default of the connection. */
+	private float $_replyTimeout = 0.0;
+
 	/** @var bool whether the server certificate is verified. */
 	private bool $_verifyPeer = true;
 
@@ -102,6 +106,7 @@ class TImapMailbox extends \Prado\TComponent implements IEmailMailbox
 				throw new TConfigurationException('imapmailbox_host_required');
 			}
 			$connection->setTimeout($this->getTimeout());
+			$connection->setReplyTimeout($this->getReplyTimeout());
 			$connection->setVerifyPeer($this->getVerifyPeer());
 			$connection->open($host, $this->getPort(), $encryption === TEmailEncryption::Ssl);
 		}
@@ -300,6 +305,9 @@ class TImapMailbox extends \Prado\TComponent implements IEmailMailbox
 		if (isset($query['timeout'])) {
 			$this->setTimeout($query['timeout']);
 		}
+		if (isset($query['replytimeout'])) {
+			$this->setReplyTimeout($query['replytimeout']);
+		}
 	}
 
 	/**
@@ -428,6 +436,22 @@ class TImapMailbox extends \Prado\TComponent implements IEmailMailbox
 	public function setTimeout($value)
 	{
 		$this->_timeout = max(1.0, TPropertyValue::ensureFloat($value));
+	}
+
+	/**
+	 * @return float the seconds a whole reply of the server may take; 0 for 4 times the Timeout. Defaults to 0.
+	 */
+	public function getReplyTimeout(): float
+	{
+		return $this->_replyTimeout;
+	}
+
+	/**
+	 * @param float|string $value the seconds a whole reply of the server may take, which bounds a server that sends slowly; 0 for 4 times the Timeout.
+	 */
+	public function setReplyTimeout($value)
+	{
+		$this->_replyTimeout = max(0.0, TPropertyValue::ensureFloat($value));
 	}
 
 	/**

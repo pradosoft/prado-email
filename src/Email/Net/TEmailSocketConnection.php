@@ -13,7 +13,7 @@ namespace Prado\Email\Net;
 use Prado\Exceptions\TConfigurationException;
 use Prado\Exceptions\TNetworkException;
 use Prado\IO\Socket\TSocketStream;
-use Prado\IO\Util\TStreamHelper;
+use Prado\IO\TStreamMetadataKey;
 use Prado\TPropertyValue;
 
 /**
@@ -27,6 +27,18 @@ use Prado\TPropertyValue;
  * handshake, a write that does not complete, and a read that times out or meets
  * the end of the stream.
  *
+ * Two timeouts bound a read:
+ *
+ * | Timeout | Bounds |
+ * |---|---|
+ * | {@see setTimeout Timeout} | the connect, and each wait for data |
+ * | {@see setReplyTimeout ReplyTimeout} | a whole reply: every read after a write, up to the next write |
+ *
+ * A server that sends a byte just within each Timeout ends at the ReplyTimeout.
+ * The connection reads in chunks and keeps the bytes after a line for the next
+ * read.  {@see startTls} fails when bytes that the server sent before the TLS
+ * handshake are unread, since they are not protected by TLS (the CVE-2011-0411 class).
+ *
  * @author Brad Anderson <belisoful@icloud.com>
  * @since 1.0.0
  */
@@ -35,8 +47,14 @@ class TEmailSocketConnection extends \Prado\TComponent
 	/** The line ending of the protocol. */
 	public const EOL = "\r\n";
 
-	/** The longest line that {@see readLine} accepts. */
+	/** The longest line that {@see readLine} accepts, with its line ending, plus one. */
 	public const MAX_LINE_LENGTH = 65536;
+
+	/** The most bytes asked of the socket in one read. */
+	public const READ_SIZE = 8192;
+
+	/** The ReplyTimeout, as a multiple of the Timeout, when it is not set. */
+	public const REPLY_TIMEOUT_FACTOR = 4;
 
 	/** @var ?TSocketStream the open socket. */
 	private ?TSocketStream $_stream = null;
@@ -52,6 +70,15 @@ class TEmailSocketConnection extends \Prado\TComponent
 
 	/** @var bool whether the server certificate is verified. */
 	private bool $_verifyPeer = true;
+
+	/** @var float the seconds a whole reply may take; 0 for {@see REPLY_TIMEOUT_FACTOR} times the Timeout. */
+	private float $_replyTimeout = 0.0;
+
+	/** @var string the bytes read from the socket and not yet returned. */
+	private string $_buffer = '';
+
+	/** @var ?float the microtime by which the current reply must be read, null until its first read. */
+	private ?float $_deadline = null;
 
 	/**
 	 * Opens the connection, closing an open one first.
@@ -95,19 +122,35 @@ class TEmailSocketConnection extends \Prado\TComponent
 		$this->_stream = $stream;
 		$this->_remote = $remote;
 		$this->_encrypted = $encrypted;
-		$timeout = $this->getTimeout();
-		$stream->setTimeout((int) $timeout, (int) round(($timeout - (int) $timeout) * 1000000));
+		$this->_buffer = '';
+		$this->_deadline = null;
+		$this->setStreamTimeout($stream, $this->getTimeout());
 	}
 
 	/**
-	 * Upgrades the open connection to TLS.
+	 * @param TSocketStream $stream the open socket.
+	 * @param float $seconds the seconds one read waits for data.
+	 */
+	protected function setStreamTimeout(TSocketStream $stream, float $seconds): void
+	{
+		$stream->setTimeout((int) $seconds, (int) round(($seconds - (int) $seconds) * 1000000));
+	}
+
+	/**
+	 * Upgrades the open connection to TLS.  Bytes that the server sent after its reply
+	 * to STARTTLS and before the handshake would be read as if TLS protected them, so
+	 * the connection is closed when any are unread.
 	 * @throws TConfigurationException when the openssl extension is not loaded.
-	 * @throws TNetworkException when the handshake fails or the connection is closed.
+	 * @throws TNetworkException when plaintext is unread, the handshake fails, or the connection is closed.
 	 */
 	public function startTls(): void
 	{
 		$this->ensureOpenSsl();
 		$stream = $this->getStream();
+		if ($this->_buffer !== '' || (int) $stream->getMetadata(TStreamMetadataKey::UnreadBytes) > 0) {
+			$this->close();
+			throw new TNetworkException('emailconnection_starttls_plaintext', $this->_remote);
+		}
 		try {
 			$enabled = $this->enableCrypto($stream);
 		} catch (\Throwable $e) {
@@ -146,6 +189,7 @@ class TEmailSocketConnection extends \Prado\TComponent
 	public function write(string $data): void
 	{
 		$stream = $this->getStream();
+		$this->_deadline = null;
 		try {
 			while ($data !== '') {
 				if (($written = $stream->write($data)) <= 0) {
@@ -172,43 +216,69 @@ class TEmailSocketConnection extends \Prado\TComponent
 
 	/**
 	 * Reads one line.
-	 * @throws TNetworkException when the read times out, the connection ends, or the line is longer than {@see MAX_LINE_LENGTH}.
+	 * @throws TNetworkException when the read times out, the reply passes its ReplyTimeout, the connection ends, or the line is longer than {@see MAX_LINE_LENGTH}.
 	 * @return string the line without its ending.
 	 */
 	public function readLine(): string
 	{
 		$stream = $this->getStream();
-		try {
-			$line = TStreamHelper::readLine($stream, self::MAX_LINE_LENGTH);
-		} catch (\Throwable $e) {
-			$line = '';
+		while (($pos = strpos($this->_buffer, "\n")) === false || $pos >= self::MAX_LINE_LENGTH - 1) {
+			if (strlen($this->_buffer) >= self::MAX_LINE_LENGTH - 1) {
+				throw new TNetworkException('emailconnection_read_failed', $this->_remote);
+			}
+			$this->_buffer .= $this->readChunk($stream, self::READ_SIZE);
 		}
-		if (!str_ends_with($line, "\n")) {
-			throw new TNetworkException('emailconnection_read_failed', $this->_remote);
-		}
-		return rtrim($line, "\r\n");
+		$line = substr($this->_buffer, 0, $pos);
+		$this->_buffer = (string) substr($this->_buffer, $pos + 1);
+		return rtrim($line, "\r");
 	}
 
 	/**
 	 * Reads an exact number of bytes.
 	 * @param int $length the number of bytes.
-	 * @throws TNetworkException when the read times out or the connection ends first.
+	 * @throws TNetworkException when the read times out, the reply passes its ReplyTimeout, or the connection ends first.
 	 * @return string the bytes.
 	 */
 	public function readBytes(int $length): string
 	{
 		$stream = $this->getStream();
-		$data = '';
-		try {
-			while (strlen($data) < $length && ($chunk = $stream->read($length - strlen($data))) !== '') {
-				$data .= $chunk;
-			}
-		} catch (\Throwable $e) {
-		}
-		if (strlen($data) !== $length) {
-			throw new TNetworkException('emailconnection_read_failed', $this->_remote);
+		$data = (string) substr($this->_buffer, 0, $length);
+		$this->_buffer = (string) substr($this->_buffer, strlen($data));
+		while (strlen($data) < $length) {
+			$data .= $this->readChunk($stream, min(self::READ_SIZE, $length - strlen($data)));
 		}
 		return $data;
+	}
+
+	/**
+	 * Reads the bytes that the socket has, waiting at most the Timeout and no later
+	 * than the deadline of the reply.  The first read after a write starts the deadline.
+	 * @param TSocketStream $stream the open socket.
+	 * @param int $length the most bytes to read.
+	 * @throws TNetworkException when no byte arrives in time, the reply passes its ReplyTimeout, or the connection ends.
+	 * @return string the bytes, at least one.
+	 */
+	protected function readChunk(TSocketStream $stream, int $length): string
+	{
+		$now = microtime(true);
+		$this->_deadline ??= $now + $this->getReplyTimeout();
+		$remaining = $this->_deadline - $now;
+		if ($remaining <= 0) {
+			throw new TNetworkException('emailconnection_reply_timeout', $this->_remote, $this->getReplyTimeout());
+		}
+		$this->setStreamTimeout($stream, min($this->getTimeout(), $remaining));
+		try {
+			$chunk = $stream->read($length);
+		} catch (\Throwable $e) {
+			$chunk = '';
+		}
+		if ($chunk === '') {
+			if (microtime(true) >= $this->_deadline) {
+				throw new TNetworkException('emailconnection_reply_timeout', $this->_remote, $this->getReplyTimeout());
+			}
+			throw new TNetworkException('emailconnection_read_failed', $this->_remote);
+		}
+		return $chunk;
 	}
 
 	/**
@@ -224,6 +294,8 @@ class TEmailSocketConnection extends \Prado\TComponent
 			$this->_stream = null;
 			$this->_encrypted = false;
 		}
+		$this->_buffer = '';
+		$this->_deadline = null;
 	}
 
 	/**
@@ -268,6 +340,22 @@ class TEmailSocketConnection extends \Prado\TComponent
 	public function setTimeout($value)
 	{
 		$this->_timeout = max(1.0, TPropertyValue::ensureFloat($value));
+	}
+
+	/**
+	 * @return float the seconds a whole reply may take. Defaults to {@see REPLY_TIMEOUT_FACTOR} times the Timeout.
+	 */
+	public function getReplyTimeout(): float
+	{
+		return $this->_replyTimeout > 0 ? $this->_replyTimeout : self::REPLY_TIMEOUT_FACTOR * $this->getTimeout();
+	}
+
+	/**
+	 * @param float|string $value the seconds a whole reply may take, from its first read; 0 for {@see REPLY_TIMEOUT_FACTOR} times the Timeout.
+	 */
+	public function setReplyTimeout($value)
+	{
+		$this->_replyTimeout = max(0.0, TPropertyValue::ensureFloat($value));
 	}
 
 	/**

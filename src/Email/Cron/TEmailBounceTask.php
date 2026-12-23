@@ -21,8 +21,17 @@ use Prado\TPropertyValue;
  *
  * TEmailBounceTask reads the unseen messages of the mailbox that receives
  * bounces, the Return-Path of the emails, and hands each to
- * {@see \Prado\Email\TEmailModule::processBounceMessage}.  A processed message is
- * marked seen; a message that is not a bounce is marked seen and ignored.
+ * {@see \Prado\Email\TEmailModule::processBounceMessage}.  A message that is not
+ * a bounce is ignored.
+ *
+ * Anyone can send to the bounce address, so one message must not stop the task.
+ * Each message is marked seen before it is fetched and parsed, and a failure of one
+ * message is logged with its UID and the task goes on with the next.  A message that
+ * ends the process, such as one that exhausts the memory, stays seen, so the next run
+ * does not meet it again.  A bounce that met a transient failure, such as a database
+ * error, is not retried; the log names its UID, and clearing its \Seen flag retries it.
+ * The mailbox fetches messages of at most {@see setMaxMessageSize MaxMessageSize}
+ * bytes; a DSN with returned headers is a few kilobytes.
  * The mailbox is a {@see TImapMailbox}; {@see setMailboxClass MailboxClass} names
  * another {@see IEmailMailbox}.
  *
@@ -45,6 +54,9 @@ class TEmailBounceTask extends TEmailTask
 	/** @var string the class of the bounce mailbox. */
 	private string $_mailboxClass = TImapMailbox::class;
 
+	/** @var int the largest message, in bytes, that is fetched. */
+	private int $_maxMessageSize = 1048576;
+
 	/**
 	 * Processes the unseen messages of the bounce mailbox.
 	 * @param \Prado\Util\Cron\TCronModule $cronModule the cron module running the task.
@@ -53,7 +65,7 @@ class TEmailBounceTask extends TEmailTask
 	{
 		$module = $this->getEmailModule();
 		$mailbox = $this->createMailbox();
-		$messages = $bounces = 0;
+		$messages = $bounces = $failed = 0;
 		try {
 			$mailbox->open();
 			$ids = $mailbox->getUnseenMessageIds();
@@ -61,14 +73,19 @@ class TEmailBounceTask extends TEmailTask
 				$ids = array_slice($ids, 0, $limit);
 			}
 			foreach ($ids as $id) {
-				$bounces += count($module->processBounceMessage($mailbox->fetchMessage($id)));
-				$mailbox->markSeen($id);
-				$messages++;
+				try {
+					$mailbox->markSeen($id);
+					$bounces += count($module->processBounceMessage($mailbox->fetchMessage($id)));
+					$messages++;
+				} catch (\Throwable $e) {
+					$failed++;
+					Prado::warning('Bounce message ' . $id . ' is skipped: ' . $e->getMessage(), static::class);
+				}
 			}
 		} finally {
 			$mailbox->close();
 		}
-		$this->writeLine($cronModule, "Processed {$messages} messages with {$bounces} bounced recipients");
+		$this->writeLine($cronModule, "Processed {$messages} messages with {$bounces} bounced recipients" . ($failed ? ", skipped {$failed}" : ''));
 	}
 
 	/**
@@ -84,6 +101,9 @@ class TEmailBounceTask extends TEmailTask
 		}
 		if (method_exists($mailbox, 'setDsn')) {
 			$mailbox->setDsn($this->getDsn());
+		}
+		if (method_exists($mailbox, 'setMaxMessageSize')) {
+			$mailbox->setMaxMessageSize($this->getMaxMessageSize());
 		}
 		return $mailbox;
 	}
@@ -118,6 +138,22 @@ class TEmailBounceTask extends TEmailTask
 	public function setDsn($value)
 	{
 		$this->_dsn = TPropertyValue::ensureString($value);
+	}
+
+	/**
+	 * @return int the largest message, in bytes, that the mailbox fetches. Defaults to 1 MiB.
+	 */
+	public function getMaxMessageSize(): int
+	{
+		return $this->_maxMessageSize;
+	}
+
+	/**
+	 * @param int|string $value the largest message, in bytes, that the mailbox fetches; a larger one is skipped.
+	 */
+	public function setMaxMessageSize($value)
+	{
+		$this->_maxMessageSize = max(1, TPropertyValue::ensureInteger($value));
 	}
 
 	/**

@@ -44,6 +44,7 @@ class TDbEmailStoreTest extends TestCase
 		$this->assertSame(5, $store->getMaxAttempts());
 		$this->assertSame(60, $store->getRetryDelay());
 		$this->assertSame(900, $store->getClaimTimeout());
+		$this->assertSame(2, $store->getBounceThreshold());
 		$this->assertCount(2, $store->getPermissions(null));
 	}
 
@@ -122,7 +123,8 @@ class TDbEmailStoreTest extends TestCase
 		$this->assertSame('ann', $copy->getUsername());
 		$this->assertSame(['https://example.com/a'], $copy->getTrackedLinks());
 		$this->assertSame("\x00\xFFbinary", $copy->getAttachments()[0]->getContent());
-		$this->assertSame(__FILE__, $copy->getInlineFiles()[0]->getPath());
+		$this->assertNull($copy->getInlineFiles()[0]->getPath(), 'a queued email keeps the content of a file attached by path');
+		$this->assertSame(file_get_contents(__FILE__), $copy->getInlineFiles()[0]->getContent());
 		$this->assertSame('self', $copy->getInlineFiles()[0]->getContentId());
 		$this->assertNull($store->getEmail('0123456789abcdef'));
 	}
@@ -355,6 +357,7 @@ class TDbEmailStoreTest extends TestCase
 	public function testBounceIsRecordedOnTheRecipient()
 	{
 		$store = $this->newEmailStore(1700000000);
+		$store->setBounceThreshold(1);
 		$email = $this->email('ann@example.com, Bob <Bob@Example.com>');
 		$store->addEmail($email, TEmailStatus::Sent);
 		$bounce = new TEmailBounce('bob@example.com', 'failed', '5.1.1', '550 no such user', '<' . $email->getMessageId() . '>', 'mx.example.com');
@@ -380,13 +383,45 @@ class TDbEmailStoreTest extends TestCase
 		$this->assertSame([], $store->getSuppressions());
 	}
 
-	public function testBounceFallsBackToTheOnlyRecipient()
+	public function testBounceOfAnotherAddressIsNotRecorded()
 	{
+		// Audit R17 (ADV-4): a bounce naming an address the email was not sent to matched the only recipient.
 		$store = $this->newEmailStore();
+		$store->setBounceThreshold(1);
 		$email = $this->email('ann@example.com');
 		$store->addEmail($email, TEmailStatus::Sent);
-		$info = $store->recordBounce(new TEmailBounce('ann-alias@other.example', 'failed', '5.1.1', '', $email->getMessageId()));
-		$this->assertSame('ann@example.com', $info['suppressed']);
+		$this->assertNull($store->recordBounce(new TEmailBounce('ann-alias@other.example', 'failed', '5.1.1', '', $email->getMessageId())));
+		$this->assertNull($store->getEmailInfo($email->getTrackingId())['recipients'][0]['bounce_status']);
+		$this->assertSame([], $store->getSuppressions());
+	}
+
+	public function testCoRecipientCannotSuppressWithOneEmail()
+	{
+		// Audit R17 (ADV-4): Bob, a Cc of one email, forges a bounce for Ann from that email's Message-ID.
+		$store = $this->newEmailStore();
+		$this->assertSame(2, $store->getBounceThreshold());
+		$shared = $this->email('ann@example.com');
+		$shared->addCc('bob@example.com');
+		$store->addEmail($shared, TEmailStatus::Sent);
+		$info = $store->recordBounce(new TEmailBounce('ann@example.com', 'failed', '5.1.1', 'forged', $shared->getMessageId()));
+		$this->assertSame('5.1.1', $info['recipients'][0]['bounce_status'], 'the bounce is recorded on the recipient');
+		$this->assertNull($info['suppressed']);
+		$info = $store->recordBounce(new TEmailBounce('ann@example.com', 'failed', '5.1.1', 'forged again', $shared->getMessageId()));
+		$this->assertNull($info['suppressed'], 'bounces from one email count once');
+		$this->assertSame([], $store->getSuppressed(['ann@example.com']));
+
+		$delayed = $this->email('ann@example.com');
+		$store->addEmail($delayed, TEmailStatus::Sent);
+		$this->assertNull($store->recordBounce(new TEmailBounce('ann@example.com', 'delayed', '4.2.2', '', $delayed->getMessageId()))['suppressed'], 'a temporary failure does not count');
+
+		$next = $this->email('Ann@Example.com');
+		$store->addEmail($next, TEmailStatus::Sent);
+		$info = $store->recordBounce(new TEmailBounce('ann@example.com', 'failed', '5.1.1', '', $next->getMessageId()));
+		$this->assertSame('ann@example.com', $info['suppressed'], 'permanent bounces from two emails suppress');
+		$this->assertSame(['ann@example.com'], $store->getSuppressed(['ann@example.com']));
+
+		$store->setBounceThreshold(0);
+		$this->assertSame(1, $store->getBounceThreshold());
 	}
 
 	public function testForgedBounceSuppressesNothing()
@@ -468,5 +503,128 @@ class TDbEmailStoreTest extends TestCase
 		$this->assertFalse($store->countEmails());
 		$this->assertFalse($store->deleteEmails(0));
 		$this->assertCount(1, $store->rows('messages'));
+	}
+
+	public function testBounceDiagnosticWithInvalidUtf8IsRecorded()
+	{
+		// Audit R05, R05m, R05n (I-1): PostgreSQL and strict MySQL reject invalid UTF-8.
+		$store = $this->newEmailStore();
+		$store->setBounceThreshold(1);
+		$email = $this->email('ann@example.com');
+		$store->addEmail($email, TEmailStatus::Sent);
+		$info = $store->recordBounce(new TEmailBounce('ann@example.com', 'failed', '5.1.1', "550 bad \xC3\xFF\xFE\x00 user", $email->getMessageId()));
+		$this->assertSame('ann@example.com', $info['suppressed']);
+		$this->assertSame("550 bad \u{FFFD}\u{FFFD}\u{FFFD} user", $info['recipients'][0]['bounce_diagnostic']);
+	}
+
+	public function testErrorIsCutToWholeCharacters()
+	{
+		// Audit R06, R06m: 2,100 "é" cut by bytes ended mid-character and left the row Sending.
+		$store = $this->newEmailStore();
+		$email = $this->email();
+		$store->addEmail($email, TEmailStatus::Sending);
+		$this->assertSame(TEmailStatus::Failed, $store->markFailed($email, str_repeat('é', 2100), false));
+		$info = $store->getEmailInfo($email->getTrackingId());
+		$this->assertSame(TEmailStatus::Failed, $info['status']);
+		$this->assertSame(1, $info['attempts']);
+		$this->assertSame(str_repeat('é', 2000), $info['error_text']);
+	}
+
+	public function testLongDisplayNameIsStoredWhole()
+	{
+		// Audit R19, R19m, R19n: display_name was VARCHAR(255).
+		$store = $this->newEmailStore();
+		$email = new TEmailMessage();
+		$email->setFrom('shop@example.com');
+		$email->addTo('ann@example.com', str_repeat('N', 299) . 'é');
+		$email->setSubject('Welcome');
+		$email->setText('x');
+		$email->finalize();
+		$store->addEmail($email, TEmailStatus::Sent);
+		$this->assertSame(str_repeat('N', 299) . 'é', $store->getEmailInfo($email->getTrackingId())['recipients'][0]['display_name']);
+	}
+
+	public function testUtf8ContentIsFittedAndOtherCharsetsAreKept()
+	{
+		$store = $this->newEmailStore();
+		$email = new TEmailMessage();
+		$email->setFrom('shop@example.com');
+		$email->setTo('ann@example.com');
+		$email->setSubject("Order \xFF");
+		$email->setText("Text \xC3");
+		$email->setUsername(str_repeat('u', 200));
+		$email->finalize();
+		$store->addEmail($email, TEmailStatus::Queued);
+		$info = $store->getEmailInfo($email->getTrackingId());
+		$this->assertSame("Order \u{FFFD}", $info['subject']);
+		$this->assertSame(str_repeat('u', 127), $info['username']);
+		$this->assertSame("Text \u{FFFD}", $store->claimEmails()[0]->getText());
+	}
+
+	public function testRowThatCannotBeRebuiltIsMarkedFailed()
+	{
+		// Audit R07, R07m (ADV-6): claimEmails() threw after claiming the row, which halted the queue.
+		$store = $this->newEmailStore();
+		$bad = $this->email('ann@example.com');
+		$good = $this->email('bob@example.com');
+		$store->addEmail($bad, TEmailStatus::Queued);
+		$store->addEmail($good, TEmailStatus::Queued);
+		$store->getDbConnection()->createCommand('UPDATE ' . $store->getTableName('recipients') . " SET address = 'not an address' WHERE address = 'ann@example.com'")->execute();
+		$claimed = $store->claimEmails();
+		$this->assertSame([$good->getTrackingId()], array_map(fn (TEmailMessage $email) => $email->getTrackingId(), $claimed));
+		$info = $store->getEmailInfo($bad->getTrackingId());
+		$this->assertSame(TEmailStatus::Failed, $info['status']);
+		$this->assertStringContainsString('not an address', $info['error_text']);
+		$this->assertNull($store->getEmail($bad->getTrackingId()), 'a row that cannot be rebuilt is not shown');
+		$this->assertSame([], $store->claimEmails(), 'the failed row is not claimed again');
+	}
+
+	public function testClaimedEmailIsNotSearchedForPlaceholdersAgain()
+	{
+		// Audit R08 (I-3): the queued path ran finalize() again over a value a user wrote.
+		$store = $this->newEmailStore();
+		$email = new TEmailMessage();
+		$email->setFrom('shop@example.com');
+		$email->setTo('ann@example.com');
+		$email->setSubject('Note {{NOTE}}');
+		$email->setText('Note: {{NOTE}}');
+		$email->setData(['NOTE' => '{{email:to}} / {{email:tracking-id}}']);
+		$email->finalize();
+		$store->addEmail($email, TEmailStatus::Queued);
+		$copy = $store->claimEmails()[0];
+		$this->assertTrue($copy->getIsFinal());
+		$this->assertSame('Note: {{email:to}} / {{email:tracking-id}}', $copy->getText());
+		$this->assertSame('Note {{email:to}} / {{email:tracking-id}}', $copy->getSubject());
+	}
+
+	public function testQueuedEmailKeepsAFileWhosePathIsGone()
+	{
+		// Audit R25 (I-7): an upload's temporary file is deleted at the end of the request.
+		$store = $this->newEmailStore();
+		$path = tempnam(sys_get_temp_dir(), 'prado-email-');
+		file_put_contents($path, "upload \x00\xFF");
+		$email = $this->email();
+		$email->attach($path, 'upload.bin');
+		$store->addEmail($email, TEmailStatus::Queued);
+		unlink($path);
+		$file = $store->claimEmails()[0]->getAttachments()[0];
+		$this->assertNull($file->getPath());
+		$this->assertSame('upload.bin', $file->getName());
+		$this->assertSame("upload \x00\xFF", $file->getContent());
+	}
+
+	public function testRetriedEmailKeepsAFileWhosePathIsGone()
+	{
+		$store = $this->newEmailStore();
+		$path = tempnam(sys_get_temp_dir(), 'prado-email-');
+		file_put_contents($path, 'report');
+		$email = $this->email();
+		$email->attach($path, 'report.txt');
+		$store->addEmail($email, TEmailStatus::Sending);
+		$this->assertSame($path, $store->getEmail($email->getTrackingId())->getAttachments()[0]->getPath(), 'an email sent at once keeps the path');
+		$this->assertSame(TEmailStatus::Queued, $store->markFailed($email, 'try later', true));
+		unlink($path);
+		$store->clock->setTime($store->clock->time() + 3600);
+		$this->assertSame('report', $store->claimEmails()[0]->getAttachments()[0]->getContent());
 	}
 }

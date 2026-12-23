@@ -485,4 +485,31 @@ class TEmailMessageTest extends TestCase
 		$this->assertSame('x', $copy->getFiles()[0]->getContent());
 		$this->assertSame($id, $copy->getTrackingId());
 	}
+
+	public function testFinalizeTurnsLineBreaksAndNulInTheSubjectIntoSpaces()
+	{
+		// Audit R07 (ADV-6): finalize() kept a NUL that setSubject() rejects when the row is rebuilt.
+		$email = new TEmailMessage();
+		$email->setSubject('Welcome {{NAME}}');
+		$email->setData(['NAME' => "Ann\0\r\nLee"]);
+		$email->finalize();
+		$this->assertSame('Welcome Ann Lee', $email->getSubject());
+		$copy = new TEmailMessage();
+		$copy->setSubject($email->getSubject());
+		$this->assertSame('Welcome Ann Lee', $copy->getSubject());
+	}
+
+	public function testMarkFinalKeepsTheContent()
+	{
+		$email = new TEmailMessage();
+		$email->setSubject('Note {{email:to}}');
+		$email->setTo('ann@example.com');
+		$email->setText('{{email:tracking-id}}');
+		$email->markFinal();
+		$this->assertTrue($email->getIsFinal());
+		$this->assertTrue($email->getIsRendered());
+		$email->finalize();
+		$this->assertSame('Note {{email:to}}', $email->getSubject());
+		$this->assertSame('{{email:tracking-id}}', $email->getText());
+	}
 }

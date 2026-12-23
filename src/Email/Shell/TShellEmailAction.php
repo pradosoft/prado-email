@@ -36,6 +36,10 @@ use Prado\Shell\TShellWriter;
  * `email/bounce` reads standard input so a mail server can pipe the bounces of the
  * Return-Path address to it.
  *
+ * Stored values come from outsiders, such as a Subject placeholder from a web form or
+ * the diagnostic of a bounce.  {@see escape} writes their control characters as
+ * visible escapes, so they cannot drive the operator's terminal.
+ *
  * @author Brad Anderson <belisoful@icloud.com>
  * @since 1.0.0
  */
@@ -150,7 +154,7 @@ class TShellEmailAction extends TShellAction
 		foreach ($emails as $info) {
 			$writer->write(date('Y-m-d H:i', $info['created_time']) . '  ');
 			$writer->write(str_pad($info['status'], 10) . '  ', $info['status'] === TEmailStatus::Sent ? TShellWriter::GREEN : TShellWriter::RED);
-			$writer->writeLine($info['tracking_id'] . '  "' . $info['subject'] . '"');
+			$writer->writeLine($info['tracking_id'] . '  "' . static::escape((string) $info['subject']) . '"');
 		}
 		if (!$emails) {
 			$writer->writeLine('No stored emails.');
@@ -191,10 +195,10 @@ class TShellEmailAction extends TShellAction
 		$writer->writeLine();
 		foreach ($fields as $name => $value) {
 			$writer->write(str_pad($name . ':', 10), TShellWriter::BOLD);
-			$writer->writeLine((string) $value);
+			$writer->writeLine(static::escape((string) $value));
 		}
 		$writer->writeLine();
-		$writer->writeLine((string) ($email->getText() ?? $email->getHtml()));
+		$writer->writeLine(static::escape((string) ($email->getText() ?? $email->getHtml())));
 		$writer->writeLine();
 		return true;
 	}
@@ -240,7 +244,7 @@ class TShellEmailAction extends TShellAction
 		$message = (string) ($file !== null ? file_get_contents($file) : stream_get_contents($this->getInputStream()));
 		$bounces = $module->processBounceMessage($message);
 		foreach ($bounces as $bounce) {
-			$this->getWriter()->writeLine($bounce->getRecipient() . ' ' . $bounce->getStatus() . ' ' . $bounce->getAction(), $bounce->getIsPermanent() ? TShellWriter::RED : TShellWriter::YELLOW);
+			$this->getWriter()->writeLine(static::escape($bounce->getRecipient() . ' ' . $bounce->getStatus() . ' ' . $bounce->getAction()), $bounce->getIsPermanent() ? TShellWriter::RED : TShellWriter::YELLOW);
 		}
 		$this->getWriter()->writeLine(count($bounces) . ' bounced recipients.');
 		return true;
@@ -274,6 +278,29 @@ class TShellEmailAction extends TShellAction
 			$writer->writeLine('The test email is ' . strtolower($status) . '.', TShellWriter::GREEN);
 		}
 		return true;
+	}
+
+	/**
+	 * Escapes the characters of a stored value that a terminal acts on: the C0 controls
+	 * other than tab and line feed, DEL, the C1 controls, and the line and paragraph
+	 * separators.  Each becomes "\xNN" or "\u{NNNN}".  In text that is not valid
+	 * UTF-8, every byte above 0x7F becomes "\xNN", since a terminal may read one as a C1 control.
+	 * @param string $text the stored value.
+	 * @return string the text that is safe to write to a terminal.
+	 */
+	public static function escape(string $text): string
+	{
+		$text = str_replace("\r\n", "\n", $text);
+		$pattern = preg_match('//u', $text) === 1
+			? '/[\x00-\x08\x0B-\x1F\x7F]|\xC2[\x80-\x9F]|\xE2\x80[\xA8\xA9]/'
+			: '/[\x00-\x08\x0B-\x1F\x7F-\xFF]/';
+		return preg_replace_callback($pattern, function (array $match) {
+			$char = $match[0];
+			if (strlen($char) === 1) {
+				return sprintf('\\x%02x', ord($char));
+			}
+			return strlen($char) === 2 ? sprintf('\\u{%04X}', ord($char[1])) : sprintf('\\u{%04X}', 0x2000 | (ord($char[2]) - 0x80));
+		}, $text);
 	}
 
 	/**

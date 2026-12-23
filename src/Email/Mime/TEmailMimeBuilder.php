@@ -13,6 +13,7 @@ namespace Prado\Email\Mime;
 use Prado\Email\TEmailMessage;
 use Prado\Email\TEmailAddress;
 use Prado\Email\TEmailFile;
+use Prado\Exceptions\TInvalidDataValueException;
 
 /**
  * TEmailMimeBuilder class.
@@ -32,6 +33,15 @@ use Prado\Email\TEmailFile;
  * Text is quoted-printable and files are base64, in lines of at most 76
  * characters ending in CRLF.  Header values outside printable ASCII become base64
  * encoded-words, and headers fold at 78 characters.
+ *
+ * | Header text | Written |
+ * |---|---|
+ * | Subject or display name with a word longer than {@see MAX_WORD_LENGTH}, or with "=?" | as encoded-words, which fold and which a reader decodes once to the text as written |
+ * | other display name with characters special in a header | as a quoted string |
+ *
+ * A display name with "=?" is encoded because many readers decode an encoded-word
+ * inside a quoted string, which RFC 2047 section 5 forbids.
+ * | additional header with a line longer than {@see MAX_LINE_LENGTH} | rejected |
  *
  * {@see build} returns the whole message.  A transport that passes the headers
  * apart from the body, such as PHP mail(), uses {@see getHeaders} and {@see getContent}.
@@ -56,6 +66,12 @@ class TEmailMimeBuilder extends \Prado\TComponent
 	/** The maximum length of an encoded-word (RFC 2047). */
 	public const ENCODED_WORD_LENGTH = 75;
 
+	/** The longest word of a Subject or display name that is written as it is. */
+	public const MAX_WORD_LENGTH = 76;
+
+	/** The maximum length of a line of a message, without its CRLF (RFC 5322 section 2.1.1). */
+	public const MAX_LINE_LENGTH = 998;
+
 	/**
 	 * Builds the whole message: the headers, an empty line, and the content.
 	 * @param TEmailMessage $email the email.
@@ -76,6 +92,7 @@ class TEmailMimeBuilder extends \Prado\TComponent
 	 * Returns the message headers other than the content headers, each value encoded
 	 * and on one line.
 	 * @param TEmailMessage $email the email.
+	 * @throws TInvalidDataValueException when an additional header folds into a line longer than {@see MAX_LINE_LENGTH}.
 	 * @return array<string, string> the header values by name, in the order they are written.
 	 */
 	public function getHeaders(TEmailMessage $email): array
@@ -95,7 +112,7 @@ class TEmailMimeBuilder extends \Prado\TComponent
 				$headers[$name] = $this->formatAddressList($addresses, $charset);
 			}
 		}
-		$headers['Subject'] = $this->encodeText($email->getSubject(), $charset);
+		$headers['Subject'] = $this->encodePhrase($email->getSubject(), $charset);
 		if (($id = $email->getMessageId()) !== null) {
 			$headers['Message-ID'] = '<' . $id . '>';
 		}
@@ -105,6 +122,7 @@ class TEmailMimeBuilder extends \Prado\TComponent
 		$headers['MIME-Version'] = '1.0';
 		foreach ($email->getHeaders() as $name => $value) {
 			$headers[$name] = $this->encodeText($value, $charset);
+			$this->ensureLineLength($name, $headers[$name]);
 		}
 		return $headers;
 	}
@@ -254,12 +272,68 @@ class TEmailMimeBuilder extends \Prado\TComponent
 		if (!preg_match('/[^\x20-\x7E]/', $text)) {
 			return $text;
 		}
+		return $this->encodeWords($text, $charset);
+	}
+
+	/**
+	 * Writes text as base64 encoded-words separated by spaces, never splitting a UTF-8 character.
+	 * @param string $text the text.
+	 * @param string $charset the character set of the text.
+	 * @return string the encoded-words.
+	 */
+	protected function encodeWords(string $text, string $charset): string
+	{
 		$bytes = intdiv(self::ENCODED_WORD_LENGTH - 7 - strlen($charset), 4) * 3;
 		$words = [];
 		foreach ($this->splitText($text, max(3, $bytes), $charset) as $chunk) {
 			$words[] = '=?' . $charset . '?B?' . base64_encode($chunk) . '?=';
 		}
 		return implode(' ', $words);
+	}
+
+	/**
+	 * Encodes the text of a Subject or display name.  Text with a word longer than
+	 * {@see MAX_WORD_LENGTH}, or with "=?", becomes encoded-words even when it is printable
+	 * ASCII, so it folds within the line limit and a reader shows it as written.
+	 * @param string $text the text.
+	 * @param string $charset the character set of the text.
+	 * @return string the encoded text.
+	 */
+	public function encodePhrase(string $text, string $charset = 'UTF-8'): string
+	{
+		return $this->needsEncodedWords($text) ? $this->encodeWords($text, $charset) : $this->encodeText($text, $charset);
+	}
+
+	/**
+	 * @param string $text the text of a Subject or display name.
+	 * @return bool whether the text has a word longer than {@see MAX_WORD_LENGTH} or an encoded-word opening "=?".
+	 */
+	protected function needsEncodedWords(string $text): bool
+	{
+		if (str_contains($text, '=?')) {
+			return true;
+		}
+		foreach (explode(' ', $text) as $word) {
+			if (strlen($word) > self::MAX_WORD_LENGTH) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Checks that a header folds into lines of at most {@see MAX_LINE_LENGTH}.
+	 * @param string $name the header name.
+	 * @param string $value the encoded header value.
+	 * @throws TInvalidDataValueException when a folded line is longer.
+	 */
+	protected function ensureLineLength(string $name, string $value): void
+	{
+		foreach (explode(self::EOL, $this->foldHeader($name, $value)) as $line) {
+			if (strlen($line) > self::MAX_LINE_LENGTH) {
+				throw new TInvalidDataValueException('emailmimebuilder_header_too_long', $name, self::MAX_LINE_LENGTH);
+			}
+		}
 	}
 
 	/**
@@ -300,8 +374,8 @@ class TEmailMimeBuilder extends \Prado\TComponent
 		if ($name === '') {
 			return $address->getAddress();
 		}
-		if (preg_match('/[^\x20-\x7E]/', $name)) {
-			$name = $this->encodeText($name, $charset);
+		if (preg_match('/[^\x20-\x7E]/', $name) || $this->needsEncodedWords($name)) {
+			$name = $this->encodePhrase($name, $charset);
 		} elseif (!preg_match('/^[A-Za-z0-9!#$%&\'*+\/=?^_`{|}~ \-]+$/', $name)) {
 			$name = '"' . addcslashes($name, '"\\') . '"';
 		}

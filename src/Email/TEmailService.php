@@ -65,14 +65,15 @@ class TEmailService extends \Prado\TService
 	}
 
 	/**
-	 * Serves the request that the query parameters select.
+	 * Serves the request that the query parameters select.  A tracking ID or link
+	 * number that is not a string, such as "click[]=0", is unknown.
 	 * @throws THttpException 404 when the email or the link is unknown; 403 when a secure email belongs to another user.
 	 */
 	public function run()
 	{
 		$request = $this->getRequest();
-		$trackingId = (string) $request->getServiceParameter();
-		$known = preg_match(self::TRACKING_ID, $trackingId) === 1;
+		$trackingId = $request->getServiceParameter();
+		$known = is_string($trackingId) && preg_match(self::TRACKING_ID, $trackingId) === 1;
 		$module = $this->getEmailModule();
 		if ($request->contains('open')) {
 			if ($known) {
@@ -83,7 +84,7 @@ class TEmailService extends \Prado\TService
 			throw new THttpException(404, 'emailservice_email_unknown');
 		} elseif ($request->contains('click')) {
 			$link = $request->itemAt('click');
-			$url = ctype_digit((string) $link) ? $module->recordClick($trackingId, (int) $link) : null;
+			$url = (is_string($link) && ctype_digit($link)) ? $module->recordClick($trackingId, (int) $link) : null;
 			if ($url === null || !preg_match('/^https?:\/\//i', $url)) {
 				throw new THttpException(404, 'emailservice_link_unknown');
 			}

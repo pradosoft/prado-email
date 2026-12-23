@@ -53,6 +53,18 @@ class TEmailAddressTest extends TestCase
 			'angle in address' => ['ann<@example.com'],
 			'quote' => ['"ann"@example.com'],
 			'non-ascii local' => ['zoë@example.com'],
+			// Audit R21 (I-5): the shape of an address was not checked.
+			'double dot in domain' => ['bob@exa..mple.org'],
+			'leading dot in domain' => ['carol@.jp'],
+			'trailing dot in domain' => ['dan@example.'],
+			'leading dot in local' => ['.eve@example.com'],
+			'trailing dot in local' => ['fay.@example.com'],
+			'hyphen at label edges' => ['gus@-example-.com'],
+			'label over 63' => ['hal@' . str_repeat('a', 64) . '.com'],
+			'domain over 253' => ['hal@' . implode('.', array_fill(0, 5, str_repeat('a', 60))) . '.com'],
+			'local over 64' => [str_repeat('l', 65) . '@example.com'],
+			'underscore in domain' => ['ivy@ex_ample.com'],
+			'address literal' => ['jon@[192.0.2.1]'],
 		];
 	}
 
@@ -61,6 +73,17 @@ class TEmailAddressTest extends TestCase
 	{
 		$this->expectException(TInvalidDataValueException::class);
 		new TEmailAddress($address);
+	}
+
+	public function testValidShapes()
+	{
+		foreach (['a@b', 'first.last+tag@sub.example.co.uk', "o'brien@example.com", '{x}=#!$%&*/?^`|~-@x-1.example', str_repeat('l', 64) . '@' . str_repeat('d', 63) . '.example'] as $address) {
+			$this->assertSame($address, (new TEmailAddress($address))->getAddress());
+		}
+		$domain = str_repeat('d', 63) . '.' . str_repeat('d', 63) . '.' . str_repeat('d', 57) . '.com';
+		$this->assertSame(254, strlen((new TEmailAddress(str_repeat('l', 64) . '@' . $domain))->getAddress()));
+		$this->expectException(TInvalidDataValueException::class);
+		new TEmailAddress(str_repeat('l', 64) . '@d' . $domain);
 	}
 
 	public function testNameWithLineBreakThrows()

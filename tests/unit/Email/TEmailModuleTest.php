@@ -405,6 +405,39 @@ class TEmailModuleTest extends TestCase
 		$this->assertCount(2, $this->_transport->sent);
 	}
 
+	public function testBccOnlyEmailIsSent()
+	{
+		// Audit R09 (I-2): an email with only Bcc recipients ended Suppressed.
+		$store = $this->newEmailStore();
+		$store->addSuppression('gone@example.com', TEmailSuppressionReason::Bounce);
+		$module = $this->module($store);
+		$email = $this->email('');
+		$email->setTo(null);
+		$email->setBcc('ann@example.com, bob@example.com');
+		$this->assertSame(TEmailStatus::Sent, $module->sendEmail($email));
+		$this->assertCount(1, $this->_transport->sent);
+
+		$suppressed = $this->email('');
+		$suppressed->setTo(null);
+		$suppressed->setBcc('gone@example.com');
+		$this->assertSame(TEmailStatus::Suppressed, $module->sendEmail($suppressed), 'an email whose every recipient is suppressed is still Suppressed');
+		$this->assertCount(1, $this->_transport->sent);
+	}
+
+	public function testNulInASubjectValueDoesNotStopTheQueue()
+	{
+		// Audit R07 (ADV-6): a NUL from a form value was stored and the row could not be rebuilt.
+		$module = $this->module($store = $this->newEmailStore());
+		$module->setSendMode(TEmailSendMode::Queued);
+		$poisoned = $this->email('ann@example.com');
+		$poisoned->setData(['NAME' => "Ann\0"]);
+		$module->sendEmail($poisoned);
+		$module->sendEmail($this->email('bob@example.com'));
+		$this->assertSame(2, $module->sendQueued());
+		$this->assertSame('Hello Ann ', $this->_transport->sent[0]->getSubject());
+		$this->assertSame(TEmailStatus::Sent, $this->stored($store, $poisoned));
+	}
+
 	public function testListUnsubscribeNeedsOneRecipient()
 	{
 		$module = $this->module();
@@ -514,6 +547,7 @@ class TEmailModuleTest extends TestCase
 	public function testProcessBounceMessage()
 	{
 		$module = $this->module($store = $this->newEmailStore());
+		$store->setBounceThreshold(1);
 		$email = $this->email('ann@example.com');
 		$module->sendEmail($email);
 		$events = [];

@@ -155,6 +155,7 @@ class TEmailExtensionSeamsTest extends TestCase
 
 	public function testRecordBounceTakesAStructuredBounce()
 	{
+		$this->_store->setBounceThreshold(1);
 		$email = $this->email('ann@example.com, bob@example.com');
 		$this->_module->sendEmail($email);
 		$this->_listener->events = [];
@@ -228,6 +229,7 @@ class TEmailExtensionSeamsTest extends TestCase
 	{
 		$app = Prado::getApplication();
 		$module = $this->newEmailModule();
+		$module->setServiceUrl('https://www.example.com/index.php');
 		try {
 			$module->init(['service' => ['id' => 'mailplus', 'class' => TEmailExtensionSeamsTestService::class, 'ShowEmails' => 'false']]);
 			$config = $app->getRegisteredService('mailplus');
@@ -237,7 +239,9 @@ class TEmailExtensionSeamsTest extends TestCase
 			$app->unregisterService('mailplus');
 		}
 		$other = $this->newEmailModule();
+		$other->setServiceUrl('https://www.example.com/index.php');
 		$this->expectException(TConfigurationException::class);
+		$this->expectExceptionMessage('TEmailService');
 		$other->init(['service' => ['id' => 'mailbad', 'class' => TEmailMessage::class]]);
 	}
 

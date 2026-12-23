@@ -196,6 +196,7 @@ class TEmailTasksTest extends TestCase
 	public function testBounceTask()
 	{
 		$module = $this->module();
+		$this->_store->setBounceThreshold(1);
 		$email = $this->email('ann@example.com');
 		$module->sendEmail($email);
 		$bounce = "X-Failed-Recipients: ann@example.com\r\nIn-Reply-To: <" . $email->getMessageId() . ">\r\nSubject: Mail delivery failed\r\n\r\nFailed.";
@@ -210,17 +211,36 @@ class TEmailTasksTest extends TestCase
 		$this->assertSame(['ann@example.com'], $this->_store->getSuppressed(['ann@example.com']));
 	}
 
-	public function testBounceTaskClosesTheMailboxOnFailure()
+	public function testBounceTaskSkipsAMessageThatFails()
 	{
 		$module = $this->module();
-		$mailbox = new TEmailTasksTestMailbox([4 => new \RuntimeException('connection lost')]);
+		$this->_store->setBounceThreshold(1);
+		$email = $this->email('ann@example.com');
+		$module->sendEmail($email);
+		$bounce = "X-Failed-Recipients: ann@example.com\r\nIn-Reply-To: <" . $email->getMessageId() . ">\r\nSubject: Mail delivery failed\r\n\r\nFailed.";
+		$mailbox = new TEmailTasksTestMailbox([4 => new \RuntimeException('message too large'), 7 => $bounce]);
+		$task = $this->bounceTask($module, $mailbox);
+		$task->execute(null);
+		$this->assertTrue($mailbox->closed);
+		$this->assertSame(['4', '7'], $mailbox->seen, 'each message is marked seen before it is fetched');
+		$this->assertSame(['ann@example.com'], $this->_store->getSuppressed(['ann@example.com']), 'the message after the failed one is recorded');
+	}
+
+	public function testBounceTaskClosesTheMailboxWhenItCannotOpen()
+	{
+		$module = $this->module();
+		$mailbox = new class ([]) extends TEmailTasksTestMailbox {
+			public function open(): void
+			{
+				throw new \RuntimeException('connection refused');
+			}
+		};
 		$task = $this->bounceTask($module, $mailbox);
 		try {
 			$task->execute(null);
-			$this->fail('a mailbox failure is rethrown');
+			$this->fail('a mailbox that cannot open is rethrown');
 		} catch (\RuntimeException $e) {
 			$this->assertTrue($mailbox->closed);
-			$this->assertSame([], $mailbox->seen);
 		}
 	}
 
@@ -233,6 +253,10 @@ class TEmailTasksTest extends TestCase
 		$this->assertInstanceOf(TImapMailbox::class, $mailbox);
 		$this->assertSame('imap.example.com', $mailbox->getHost());
 		$this->assertSame('Bounces', $mailbox->getMailbox());
+		$this->assertSame(1048576, $task->getMaxMessageSize());
+		$this->assertSame(1048576, $mailbox->getMaxMessageSize(), 'the bounce mailbox fetches at most 1 MiB');
+		$task->setMaxMessageSize('65536');
+		$this->assertSame(65536, $task->mailbox()->getMaxMessageSize());
 	}
 
 	public function testModuleIdMustBeAnEmailModule()
