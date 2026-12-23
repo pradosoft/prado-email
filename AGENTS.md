@@ -5,11 +5,11 @@
 ## Build, Lint, and Test Commands
 
 - **Unit tests**: `XDEBUG_MODE=off composer unittest`. Filter with `vendor/bin/phpunit --testsuite unit --filter <function|class>`.
-- **Store on servers**: `composer db-pgsql`, `composer db-mysql` (database `prado_email_unitest`; skipped when the server is unreachable).
+- **Store on servers**: `composer db-pgsql`, `composer db-mysql` (database `prado_email_unitest`, which CI creates; skipped when the server or the database is missing).
 - **PHPStan**: `vendor/bin/phpstan analyse --memory-limit=1G`.
 - **PHP CS Fixer**: `vendor/bin/php-cs-fixer fix --dry-run` (check), `vendor/bin/php-cs-fixer fix` (apply).
 - A **full check** is, in order: `php -l` → php-cs-fixer → PHPStan → `unittest`. All pass before a commit.
-- Never add or change phpunit command options.
+- phpunit options may be added or changed, such as `--filter <name>` or `--display-skipped`.
 
 ## Code Style
 

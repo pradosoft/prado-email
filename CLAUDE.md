@@ -26,7 +26,7 @@ XDEBUG_MODE=off composer db-mysql               # store tests on MySQL
 3. `vendor/bin/phpstan analyse --memory-limit=1G`
 4. `XDEBUG_MODE=off composer unittest`
 
-> **Never add or change phpunit command options.** To test one class, add `--filter <name>`.
+> phpunit options may be added or changed: `--filter <name>` tests one class, and `--display-skipped` shows why a test was skipped.
 
 ## Dependency on PRADO
 
