@@ -8,6 +8,7 @@ The package follows [Semantic Versioning](https://semver.org/) on its own 1.x re
 - The PRADO email subsystem as a package, namespace `Prado\Email`. The baseline is the head of pradosoft/prado#1524 (issue #760), `8d421cbd9`.
 - `Prado\Email\Log\TEmailLogRouteBehavior` and `TEmailModuleLogRoute` send the messages of a `TEmailLogRoute` through a `TEmailModule`. They replace `TEmailLogRoute.EmailModuleID` of #1524.
 - `composer.json` `extra.prado`: the module class (`<module id="pradosoft/prado-email" />`), the class map, and the message files. The three visitor messages of `TEmailService` are in `config/visitor-messages.txt` with French, Indonesian, and Chinese translations.
+- `TEmailMessage::addAlternative()`, `getAlternatives()`, and `setAlternatives()` add the content in other formats, such as `text/calendar; method=REQUEST` for an invitation (RFC 6047), as `TEmailAlternative` objects. `TEmailMimeBuilder` writes them in the `multipart/alternative` after the Text and the Html, and `TDbEmailStore` keeps them for a queued email.
 
 ### Changed from #1524
 - `TEmail` is renamed `TEmailMessage`. No alias is kept; the class never shipped.

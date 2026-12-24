@@ -36,7 +36,8 @@ use Prado\Web\THtmlToText;
  * Content comes from {@see setHtml Html} and {@see setText Text}, or from a
  * {@see setBody Body} that renders them, such as the {@see UI\TEmailBody} of a
  * ".email" template.  An email with Html and no Text gets its Text from
- * {@see THtmlToText}.
+ * {@see THtmlToText}.  {@see addAlternative} adds the content in another format, such as
+ * a calendar invitation.
  *
  * Placeholders in the Subject, Html, Text, additional headers, and tracked links
  * are replaced by the values of {@see setData Data} when the email is finalized:
@@ -52,6 +53,9 @@ use Prado\Web\THtmlToText;
  * A value is inserted once and is not searched for placeholders.  Text that
  * users wrote goes into an email as a Data value; written straight into the Html
  * or Text, a "{{KEY}}" in it would be replaced like one of the template.
+ *
+ * The placeholders of an alternative and of a file are not replaced: their formats
+ * have their own escaping, and "{{KEY}}" may be part of their data.
  *
  * {@see render} runs the Body once and {@see finalize} replaces the placeholders
  * once.  Line breaks and NUL characters that a value puts in the Subject or a header
@@ -128,6 +132,9 @@ class TEmailMessage extends \Prado\TComponent
 
 	/** @var TEmailFile[] the attachments and inline files. */
 	private array $_files = [];
+
+	/** @var TEmailAlternative[] the content in formats other than Text and Html. */
+	private array $_alternatives = [];
 
 	/** @var array the placeholder values by key. */
 	private array $_data = [];
@@ -800,6 +807,37 @@ class TEmailMessage extends \Prado\TComponent
 	public function getInlineFiles(): array
 	{
 		return array_values(array_filter($this->_files, fn (TEmailFile $file) => $file->getIsInline()));
+	}
+
+	/**
+	 * @return TEmailAlternative[] the content in formats other than Text and Html.
+	 */
+	public function getAlternatives(): array
+	{
+		return $this->_alternatives;
+	}
+
+	/**
+	 * @param TEmailAlternative[] $alternatives the content in formats other than Text and Html, the preferred format last.
+	 */
+	public function setAlternatives(array $alternatives)
+	{
+		$this->_alternatives = array_map(fn (TEmailAlternative $alternative) => $alternative, array_values($alternatives));
+	}
+
+	/**
+	 * Adds the content in another format than Text and Html.  A reader shows the last
+	 * format it supports; the alternatives come after the Text and the Html in the order
+	 * they are added.  Placeholders in the content are not replaced.
+	 * @param string $content the content.
+	 * @param string $type the MIME type without parameters, such as "text/calendar".
+	 * @param array<string, scalar|\Stringable> $parameters the Content-Type parameters, value by name, such as ['method' => 'REQUEST'].
+	 * @throws TInvalidDataValueException when the type, a parameter name, or a parameter value is invalid.
+	 * @return TEmailAlternative the alternative.
+	 */
+	public function addAlternative(string $content, string $type, array $parameters = []): TEmailAlternative
+	{
+		return $this->_alternatives[] = new TEmailAlternative($content, $type, $parameters);
 	}
 
 	/**

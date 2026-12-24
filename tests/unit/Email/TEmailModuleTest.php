@@ -636,4 +636,17 @@ class TEmailModuleTest extends TestCase
 		$this->assertNull($events[0][1]);
 		$this->assertNull($events[0][2]);
 	}
+
+	public function testSendEachKeepsTheAlternatives()
+	{
+		$module = $this->module();
+		$template = $module->createEmail('Simple');
+		$template->setFrom('shop@example.com');
+		$template->addAlternative('SUMMARY:{{NAME}}', 'text/calendar', ['method' => 'PUBLISH']);
+		$this->assertSame(2, $module->sendEach($template, ['ann@example.com' => ['NAME' => 'Ann'], 'bob@example.com' => ['NAME' => 'Bob']]));
+		foreach ($this->_transport->sent as $email) {
+			$this->assertCount(1, $email->getAlternatives());
+			$this->assertSame('SUMMARY:{{NAME}}', $email->getAlternatives()[0]->getContent());
+		}
+	}
 }

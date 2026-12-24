@@ -12,6 +12,7 @@ namespace Prado\Email\Mime;
 
 use Prado\Email\TEmailMessage;
 use Prado\Email\TEmailAddress;
+use Prado\Email\TEmailAlternative;
 use Prado\Email\TEmailFile;
 use Prado\Exceptions\TInvalidDataValueException;
 
@@ -28,10 +29,12 @@ use Prado\Exceptions\TInvalidDataValueException;
  * | Html | `text/html` |
  * | Text and Html | `multipart/alternative` of the two |
  * | Html and inline files | the `text/html` becomes `multipart/related` with the files |
+ * | alternatives | added to the `multipart/alternative` after the Text and Html; one alone is the content |
  * | attachments | `multipart/mixed` of the content and the attachments |
  *
  * Text is quoted-printable and files are base64, in lines of at most 76
- * characters ending in CRLF.  Header values outside printable ASCII become base64
+ * characters ending in CRLF.  An alternative is quoted-printable when its type is text,
+ * and base64 when it is not or when its charset is UTF-16 or UTF-32.  Header values outside printable ASCII become base64
  * encoded-words, and headers fold at 78 characters.
  *
  * | Header text | Written |
@@ -130,6 +133,7 @@ class TEmailMimeBuilder extends \Prado\TComponent
 	/**
 	 * Builds the content of the message.
 	 * @param TEmailMessage $email the email.
+	 * @throws TInvalidDataValueException when the Content-Type of an alternative folds into a line longer than {@see MAX_LINE_LENGTH}.
 	 * @return array{0: array<string, string>, 1: string} the content headers by name, and the encoded content.
 	 */
 	public function getContent(TEmailMessage $email): array
@@ -139,8 +143,9 @@ class TEmailMimeBuilder extends \Prado\TComponent
 		$html = $email->getHtml();
 		$inline = $email->getInlineFiles();
 		$attachments = $email->getAttachments();
+		$alternatives = $email->getAlternatives();
 		$parts = [];
-		if ($text !== null || $html === null) {
+		if ($text !== null || ($html === null && !$alternatives)) {
 			$parts[] = $this->textPart('text/plain', $text ?? '', $charset);
 		}
 		if ($html !== null) {
@@ -151,6 +156,9 @@ class TEmailMimeBuilder extends \Prado\TComponent
 			$parts[] = $part;
 		} else {
 			$attachments = array_merge($inline, $attachments);
+		}
+		foreach ($alternatives as $alternative) {
+			$parts[] = $this->alternativePart($alternative, $charset);
 		}
 		$content = count($parts) === 1 ? $parts[0] : $this->multipart('alternative', $parts);
 		if ($attachments) {
@@ -176,6 +184,35 @@ class TEmailMimeBuilder extends \Prado\TComponent
 	}
 
 	/**
+	 * Builds the part of an alternative: quoted-printable for text in a charset that
+	 * extends ASCII, base64 of the unchanged bytes for everything else.
+	 * @param TEmailAlternative $alternative the alternative.
+	 * @param string $charset the character set of a text without a "charset" parameter.
+	 * @throws TInvalidDataValueException when the Content-Type folds into a line longer than {@see MAX_LINE_LENGTH}.
+	 * @return array{0: array<string, string>, 1: string} the part headers and the encoded content.
+	 */
+	protected function alternativePart(TEmailAlternative $alternative, string $charset): array
+	{
+		$type = $alternative->getContentType($charset);
+		$this->ensureLineLength('Content-Type', $type);
+		if ($alternative->getIsText() && !preg_match('/^(?:UTF-?(?:16|32)|(?:ISO-10646-)?UCS-?[24])/i', $alternative->getParameter('charset') ?? $charset)) {
+			$part = $this->textPart($alternative->getType(), $alternative->getContent(), $charset);
+			$part[0]['Content-Type'] = $type;
+			return $part;
+		}
+		return [['Content-Type' => $type, 'Content-Transfer-Encoding' => 'base64'], $this->encodeBase64($alternative->getContent())];
+	}
+
+	/**
+	 * @param string $content the content.
+	 * @return string the base64 of the content, in lines of at most {@see LINE_LENGTH} characters.
+	 */
+	protected function encodeBase64(string $content): string
+	{
+		return rtrim(chunk_split(base64_encode($content), self::LINE_LENGTH, self::EOL), self::EOL);
+	}
+
+	/**
 	 * Builds the part of a file in base64.
 	 * @param TEmailFile $file the attachment or inline file.
 	 * @param string $charset the character set of the file name.
@@ -194,7 +231,7 @@ class TEmailMimeBuilder extends \Prado\TComponent
 		if ($file->getIsInline()) {
 			$headers['Content-ID'] = '<' . $file->getContentId() . '>';
 		}
-		return [$headers, rtrim(chunk_split(base64_encode($file->getContent()), self::LINE_LENGTH, self::EOL), self::EOL)];
+		return [$headers, $this->encodeBase64($file->getContent())];
 	}
 
 	/**

@@ -4,7 +4,7 @@ The package README covers installation, configuration, sending, and the log rout
 
 | Topic | Classes |
 |---|---|
-| The message, addresses, files | `TEmailMessage`, `TEmailAddress`, `TEmailFile` |
+| The message, addresses, files, alternative formats | `TEmailMessage`, `TEmailAddress`, `TEmailFile`, `TEmailAlternative` |
 | The module: create, send, events, configuration | `TEmailModule`, `TEmailConfiguration`, `TEmailSendMode`, `TEmailStatus`, `TEmailEventParameter` |
 | Templates and controls | `UI/TEmailBody`, `UI/TEmailBodyTemplate`, `UI/TEmailPublishStyle`, `UI/WebControls/*` |
 | MIME | `Mime/TEmailMimeBuilder` |

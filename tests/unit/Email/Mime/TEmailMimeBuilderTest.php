@@ -7,6 +7,7 @@ use Prado\Email\Mime\TEmailMimeBuilder;
 use Prado\Email\TEmailMessage;
 use Prado\Email\TEmailAddress;
 use Prado\Email\TEmailFile;
+use Prado\Exceptions\TInvalidDataValueException;
 
 class TEmailMimeBuilderTest extends TestCase
 {
@@ -338,5 +339,136 @@ class TEmailMimeBuilderTest extends TestCase
 		$email->setHeader('X-Ref', 'a ' . str_repeat('x', 998));
 		$this->expectException(\Prado\Exceptions\TInvalidDataValueException::class);
 		(new TEmailMimeBuilder())->getHeaders($email);
+	}
+
+	private const ICS = "BEGIN:VCALENDAR\r\nSUMMARY:Größe ✓\r\nEND:VCALENDAR\r\n";
+
+	private function types(array $parts): array
+	{
+		return array_map(fn ($part) => explode(';', $part[0]['content-type'])[0], $parts);
+	}
+
+	private function invite(TEmailMessage $email): void
+	{
+		$email->addAlternative(self::ICS, 'text/calendar', ['method' => 'REQUEST', 'charset' => 'UTF-8']);
+	}
+
+	private function assertInvite(array $part): void
+	{
+		$this->assertSame('text/calendar; method=REQUEST; charset=UTF-8', $part[0]['content-type']);
+		$this->assertSame('quoted-printable', $part[0]['content-transfer-encoding']);
+		$this->assertDoesNotMatchRegularExpression('/[^\x20-\x7E\r\n]/', $part[1]);
+		$this->assertSame(self::ICS, quoted_printable_decode($part[1]));
+	}
+
+	public function testAddedAlternativeFollowsTheText()
+	{
+		$email = $this->email();
+		$this->invite($email);
+		$email->setText('Hi');
+		[$headers, $body] = $this->parse((new TEmailMimeBuilder())->build($email));
+		$this->assertStringStartsWith('multipart/alternative; boundary="', $headers['content-type']);
+		$parts = $this->parts($headers, $body);
+		$this->assertSame(['text/plain', 'text/calendar'], $this->types($parts));
+		$this->assertInvite($parts[1]);
+	}
+
+	public function testAddedAlternativeFollowsTheHtml()
+	{
+		$email = $this->email();
+		$this->invite($email);
+		$email->setHtml('<p>Hi</p>');
+		$parts = $this->parts(...$this->parse((new TEmailMimeBuilder())->build($email)));
+		$this->assertSame(['text/html', 'text/calendar'], $this->types($parts));
+		$this->assertInvite($parts[1]);
+		$email->finalize();
+		$parts = $this->parts(...$this->parse((new TEmailMimeBuilder())->build($email)));
+		$this->assertSame(['text/plain', 'text/html', 'text/calendar'], $this->types($parts), 'a final email has a Text');
+	}
+
+	public function testAddedAlternativesKeepTheirOrder()
+	{
+		$email = $this->email();
+		$email->addAlternative('{"a":1}', 'application/json');
+		$this->invite($email);
+		$email->setText('Hi');
+		$email->setHtml('<p>Hi</p>');
+		$parts = $this->parts(...$this->parse((new TEmailMimeBuilder())->build($email)));
+		$this->assertSame(['text/plain', 'text/html', 'application/json', 'text/calendar'], $this->types($parts));
+		$this->assertSame('application/json', $parts[2][0]['content-type']);
+		$this->assertInvite($parts[3]);
+	}
+
+	public function testAddedAlternativeWithInlineFilesAndAttachments()
+	{
+		$email = $this->email();
+		$this->invite($email);
+		$email->setText('Hi');
+		$email->setHtml('<img src="cid:logo">');
+		$email->addFile(TEmailFile::fromData('png', 'logo.png')->withContentId('logo'));
+		$email->attachData(self::ICS, 'invite.ics', 'application/ics');
+		[$headers, $body] = $this->parse((new TEmailMimeBuilder())->build($email));
+		$this->assertStringStartsWith('multipart/mixed; boundary="', $headers['content-type']);
+		$mixed = $this->parts($headers, $body);
+		$this->assertSame(['multipart/alternative', 'application/ics'], $this->types($mixed));
+		$alternative = $this->parts(...$mixed[0]);
+		$this->assertSame(['text/plain', 'multipart/related', 'text/calendar'], $this->types($alternative));
+		$this->assertSame(['text/html', 'image/png'], $this->types($this->parts(...$alternative[1])));
+		$this->assertInvite($alternative[2]);
+	}
+
+	public function testAddedAlternativeWithTextAndAnInlineFile()
+	{
+		$email = $this->email();
+		$this->invite($email);
+		$email->setText('Hi');
+		$email->addFile(TEmailFile::fromData('png', 'logo.png')->withContentId('logo'));
+		$mixed = $this->parts(...$this->parse((new TEmailMimeBuilder())->build($email)));
+		$this->assertSame(['multipart/alternative', 'image/png'], $this->types($mixed));
+		$this->assertSame(['text/plain', 'text/calendar'], $this->types($this->parts(...$mixed[0])));
+	}
+
+	public function testAddedAlternativeAloneIsTheContent()
+	{
+		$email = $this->email();
+		$this->invite($email);
+		[$headers, $body] = $this->parse((new TEmailMimeBuilder())->build($email));
+		$this->assertInvite([$headers, $body]);
+	}
+
+	public function testAddedAlternativeThatIsNotAsciiTextIsBase64()
+	{
+		$binary = random_bytes(200) . "\n";
+		$utf16 = "\xFF\xFEa\x00\n\x00";
+		$email = $this->email();
+		$email->setText('Hi');
+		$email->addAlternative($binary, 'application/x-bin');
+		$email->addAlternative($utf16, 'text/calendar', ['charset' => 'utf-16']);
+		$parts = $this->parts(...$this->parse((new TEmailMimeBuilder())->build($email)));
+		foreach ([1 => $binary, 2 => $utf16] as $index => $content) {
+			$this->assertSame('base64', $parts[$index][0]['content-transfer-encoding']);
+			$this->assertSame($content, base64_decode($parts[$index][1]));
+		}
+		foreach (explode("\r\n", $parts[1][1]) as $line) {
+			$this->assertLessThanOrEqual(76, strlen($line));
+		}
+	}
+
+	public function testAddedAlternativeUsesTheCharsetOfTheEmail()
+	{
+		$email = $this->email();
+		$email->setCharset('ISO-8859-1');
+		$email->addAlternative("Gr\xF6\xDFe", 'text/calendar', ['method' => 'REQUEST']);
+		[$headers, $body] = $this->parse((new TEmailMimeBuilder())->build($email));
+		$this->assertSame('text/calendar; method=REQUEST; charset=ISO-8859-1', $headers['content-type']);
+		$this->assertSame("Gr\xF6\xDFe", quoted_printable_decode($body));
+	}
+
+	public function testAddedAlternativeWithAnOverlongParameterThrows()
+	{
+		$email = $this->email();
+		$email->addAlternative('x', 'text/calendar', ['name' => str_repeat('a', 1000)]);
+		$this->expectException(TInvalidDataValueException::class);
+		(new TEmailMimeBuilder())->build($email);
 	}
 }

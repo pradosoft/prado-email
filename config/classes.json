@@ -3,6 +3,7 @@
 	"IEmailMailer": "Prado\\Email\\IEmailMailer",
 	"TEmailMessage": "Prado\\Email\\TEmailMessage",
 	"TEmailAddress": "Prado\\Email\\TEmailAddress",
+	"TEmailAlternative": "Prado\\Email\\TEmailAlternative",
 	"TEmailApplicationBehavior": "Prado\\Email\\TEmailApplicationBehavior",
 	"TEmailConfiguration": "Prado\\Email\\TEmailConfiguration",
 	"TEmailEventParameter": "Prado\\Email\\TEmailEventParameter",

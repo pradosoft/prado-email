@@ -43,7 +43,7 @@ XDEBUG_MODE=off composer db-mysql               # store tests on MySQL
 
 | Directory | Classes |
 |---|---|
-| `src/Email/` | `TEmailModule` (create, send, events, `<transport>`, `<service>`, `<emails>`), `TEmailMessage`, `TEmailAddress`, `TEmailFile`, `TEmailConfiguration`, `TEmailService`, `TEmailApplicationBehavior`, enums and event parameters |
+| `src/Email/` | `TEmailModule` (create, send, events, `<transport>`, `<service>`, `<emails>`), `TEmailMessage`, `TEmailAddress`, `TEmailFile`, `TEmailAlternative`, `TEmailConfiguration`, `TEmailService`, `TEmailApplicationBehavior`, enums and event parameters |
 | `UI/` | `TEmailBody extends TDocumentPage`, `TEmailBodyTemplate`, `TEmailPublishStyle extends TDocumentPublishStyle`; `WebControls/` email controls |
 | `Mime/` | `TEmailMimeBuilder` |
 | `Net/` | `TEmailSocketConnection`, `TEmailEncryption` |

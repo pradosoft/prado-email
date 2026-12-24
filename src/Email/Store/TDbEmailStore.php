@@ -16,6 +16,7 @@ use Prado\Data\TDbDriverCapabilities;
 use Prado\Email\Bounce\TEmailBounce;
 use Prado\Email\TEmailMessage;
 use Prado\Email\TEmailAddress;
+use Prado\Email\TEmailAlternative;
 use Prado\Email\TEmailFile;
 use Prado\Email\TEmailStatus;
 use Prado\Exceptions\TConfigurationException;
@@ -242,6 +243,7 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 			'charset' => $email->getCharset(),
 			'headers' => $email->getHeaders(),
 			'files' => array_map($file, $email->getFiles()),
+			'alternatives' => array_map(fn (TEmailAlternative $alternative) => $alternative->toArray(), $email->getAlternatives()),
 			'links' => $email->getTrackedLinks(),
 		];
 		return json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
@@ -950,6 +952,7 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 			$email->setHeader((string) $name, (string) $value);
 		}
 		$email->setFiles(array_map(fn (array $file) => TEmailFile::fromArray($file), $data['files'] ?? []));
+		$email->setAlternatives(array_map(fn (array $alternative) => TEmailAlternative::fromArray($alternative), $data['alternatives'] ?? []));
 		$email->setTrackedLinks($data['links'] ?? []);
 		foreach ($this->findRecipients($row) as $recipient) {
 			$address = new TEmailAddress($recipient['address'], (string) $recipient['display_name']);

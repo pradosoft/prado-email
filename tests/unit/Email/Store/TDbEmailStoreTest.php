@@ -4,6 +4,7 @@ namespace Prado\Test\Unit\Email\Store;
 
 use PHPUnit\Framework\TestCase;
 use Prado\Email\Bounce\TEmailBounce;
+use Prado\Email\Mime\TEmailMimeBuilder;
 use Prado\Email\Store\IEmailStore;
 use Prado\Email\Store\TDbEmailStore;
 use Prado\Email\Store\TEmailSuppressionReason;
@@ -709,5 +710,72 @@ class TDbEmailStoreTest extends TestCase
 		unlink($path);
 		$store->clock->setTime($store->clock->time() + 3600);
 		$this->assertSame('report', $store->claimEmails()[0]->getAttachments()[0]->getContent());
+	}
+
+	public function testAlternativesRoundTrip()
+	{
+		$store = $this->newEmailStore();
+		$email = $this->email();
+		$email->addAlternative("SUMMARY:Größe {{NAME}}\r\n", 'text/calendar', ['method' => 'REQUEST', 'charset' => 'UTF-8']);
+		$email->addAlternative("\x00\xFFbinary", 'application/x-bin');
+		$store->addEmail($email, TEmailStatus::Queued);
+		$content = fn (TEmailMessage $email) => array_map(fn ($alternative) => $alternative->toArray(), $email->getAlternatives());
+		$this->assertSame($content($email), $content($store->getEmail($email->getTrackingId())));
+		$claimed = $store->claimEmails()[0];
+		$this->assertSame($content($email), $content($claimed));
+		$this->assertStringContainsString("Content-Type: text/calendar; method=REQUEST; charset=UTF-8\r\n", (new TEmailMimeBuilder())->build($claimed));
+	}
+
+	public function testRetriedEmailKeepsItsAlternatives()
+	{
+		$store = $this->newEmailStore();
+		$email = $this->email();
+		$email->addAlternative('BEGIN:VCALENDAR', 'text/calendar');
+		$email->attach(__FILE__);
+		$store->addEmail($email, TEmailStatus::Sending);
+		$this->assertSame(TEmailStatus::Queued, $store->markFailed($email, 'try later', true));
+		$store->clock->setTime($store->clock->time() + 3600);
+		$this->assertSame('BEGIN:VCALENDAR', $store->claimEmails()[0]->getAlternatives()[0]->getContent());
+	}
+
+	/**
+	 * Changes the decoded "data" column of a stored email.
+	 */
+	private function changeData($store, TEmailMessage $email, callable $change): void
+	{
+		$db = $store->getDbConnection();
+		$where = ' WHERE tracking_id = ' . $db->quoteString($email->getTrackingId());
+		$data = json_decode($db->createCommand('SELECT data FROM ' . $store->getTableName('messages') . $where)->queryScalar(), true);
+		$command = $db->createCommand('UPDATE ' . $store->getTableName('messages') . ' SET data = :data' . $where);
+		$command->bindValue(':data', json_encode($change($data)));
+		$command->execute();
+	}
+
+	public function testRowOfAnEarlierVersionHasNoAlternatives()
+	{
+		$store = $this->newEmailStore();
+		$store->addEmail($email = $this->email(), TEmailStatus::Queued);
+		$this->changeData($store, $email, function (array $data) {
+			$this->assertSame([], $data['alternatives']);
+			unset($data['alternatives']);
+			return $data;
+		});
+		$claimed = $store->claimEmails();
+		$this->assertCount(1, $claimed);
+		$this->assertSame([], $claimed[0]->getAlternatives());
+	}
+
+	public function testRowWithADamagedAlternativeIsMarkedFailed()
+	{
+		$store = $this->newEmailStore();
+		$email = $this->email();
+		$email->addAlternative('BEGIN:VCALENDAR', 'text/calendar');
+		$store->addEmail($email, TEmailStatus::Queued);
+		$this->changeData($store, $email, function (array $data) {
+			$data['alternatives'][0]['data'] = '*';
+			return $data;
+		});
+		$this->assertSame([], $store->claimEmails());
+		$this->assertSame(TEmailStatus::Failed, $store->getEmailInfo($email->getTrackingId())['status']);
 	}
 }

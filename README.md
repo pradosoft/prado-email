@@ -67,6 +67,12 @@ $status = $email->send();                      // Sent, Queued, Failed, Suppress
 $module->sendEach($app->createEmail('News.Monthly'), $recipients);   // address => data, one message each
 ```
 
+`addAlternative()` adds the content in another format, such as a calendar invitation, after the text and the HTML. Placeholders in it are not replaced.
+
+```php
+$email->addAlternative($ics, 'text/calendar', ['method' => 'REQUEST', 'charset' => 'UTF-8']);
+```
+
 `Emails/Order/Shipped.email` is the template, and `Emails/Order/Shipped.php` an optional `TEmailBody` subclass:
 
 ```

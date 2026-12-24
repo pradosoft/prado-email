@@ -5,6 +5,7 @@ namespace Prado\Test\Unit\Email;
 use PHPUnit\Framework\TestCase;
 use Prado\Email\IEmailBody;
 use Prado\Email\IEmailMailer;
+use Prado\Email\TEmailAlternative;
 use Prado\Email\TEmailMessage;
 use Prado\Email\TEmailAddress;
 use Prado\Email\TEmailFile;
@@ -511,5 +512,41 @@ class TEmailMessageTest extends TestCase
 		$email->finalize();
 		$this->assertSame('Note {{email:to}}', $email->getSubject());
 		$this->assertSame('{{email:tracking-id}}', $email->getText());
+	}
+
+	public function testAlternatives()
+	{
+		$email = new TEmailMessage();
+		$this->assertSame([], $email->getAlternatives());
+		$first = $email->addAlternative('a', 'text/calendar', ['method' => 'REQUEST']);
+		$second = $email->addAlternative('b', 'application/json');
+		$this->assertInstanceOf(TEmailAlternative::class, $first);
+		$this->assertSame([$first, $second], $email->getAlternatives());
+		$email->setAlternatives(['x' => $second]);
+		$this->assertSame([$second], $email->getAlternatives());
+		$this->expectException(\TypeError::class);
+		$email->setAlternatives(['text/calendar']);
+	}
+
+	public function testAlternativesOfAClone()
+	{
+		$email = new TEmailMessage();
+		$first = $email->addAlternative('a', 'text/calendar');
+		$copy = clone $email;
+		$copy->addAlternative('b', 'application/json');
+		$this->assertSame([$first], $email->getAlternatives());
+		$this->assertCount(2, $copy->getAlternatives());
+		$this->assertSame('a', unserialize(serialize($email))->getAlternatives()[0]->getContent());
+	}
+
+	public function testFinalizeKeepsThePlaceholdersOfAnAlternative()
+	{
+		$email = new TEmailMessage();
+		$email->setText('{{NAME}}');
+		$email->setData(['NAME' => "Ann\r\nATTENDEE:mailto:eve@example.com"]);
+		$email->addAlternative('SUMMARY:{{NAME}} {{{NAME}}} {{email:to}}', 'text/calendar', ['name' => '{{NAME}}']);
+		$email->finalize();
+		$this->assertSame('SUMMARY:{{NAME}} {{{NAME}}} {{email:to}}', $email->getAlternatives()[0]->getContent());
+		$this->assertSame('{{NAME}}', $email->getAlternatives()[0]->getParameter('name'));
 	}
 }
