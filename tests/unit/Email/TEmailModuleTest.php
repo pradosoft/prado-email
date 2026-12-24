@@ -337,6 +337,60 @@ class TEmailModuleTest extends TestCase
 		}
 	}
 
+	/**
+	 * Runs the queue with a first send that takes longer than the ClaimTimeout, while
+	 * another process runs the same queue.
+	 * @param ?\Throwable $failure the failure that ends the slow send, null when it succeeds.
+	 * @param string ...$addresses the recipients of the queued emails.
+	 * @return array{0: TSqliteEmailStore, 1: TEmailModule, 2: \Closure} the store, the module, and a function that counts the accepted emails by address.
+	 */
+	private function runSlowQueue(?\Throwable $failure, string ...$addresses): array
+	{
+		$other = $this->module($store = $this->newEmailStore());
+		$otherTransport = $this->_transport;
+		$module = $this->module($store);
+		$module->setSendMode(TEmailSendMode::Queued);
+		foreach ($addresses as $address) {
+			$module->sendEmail($this->email($address));
+		}
+		$transport = new class () extends TCaptureTransport {
+			public ?\Closure $during = null;
+
+			public function send(TEmailMessage $email): void
+			{
+				if (($during = $this->during) !== null) {
+					$this->during = null;
+					$during();
+				}
+				parent::send($email);
+			}
+		};
+		$transport->during = function () use ($store, $other) {
+			$store->clock->setTime($store->clock->time() + $store->getClaimTimeout() + 1);
+			$other->sendQueued();
+		};
+		if ($failure !== null) {
+			$transport->failures[] = $failure;
+		}
+		$module->setTransport($transport);
+		$module->sendQueued();
+		return [$store, $module, fn () => array_count_values(array_map(fn ($email) => $email->getTo()[0]->getAddress(), array_merge($transport->sent, $otherTransport->sent)))];
+	}
+
+	public function testSlowFailureDoesNotResendAnEmailAnotherProcessSent()
+	{
+		[$store, $module, $accepted] = $this->runSlowQueue($this->transient(), 'ann@example.com');
+		$store->clock->setTime($store->clock->time() + 86400);
+		$module->sendQueued();
+		$this->assertSame(['ann@example.com' => 1], $accepted());
+	}
+
+	public function testSlowBatchDoesNotResendTheEmailsAnotherProcessSent()
+	{
+		[, , $accepted] = $this->runSlowQueue($this->transient(), 'ann@example.com', 'bob@example.com', 'cat@example.com');
+		$this->assertEquals(['ann@example.com' => 1, 'bob@example.com' => 1, 'cat@example.com' => 1], $accepted());
+	}
+
 	public function testDeferredModeWithoutStore()
 	{
 		$module = $this->module();

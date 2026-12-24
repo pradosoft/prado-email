@@ -55,7 +55,11 @@ use Prado\Util\TMultibyteString;
  * The queue is the emails with the Queued status.  A claim is one UPDATE that
  * moves a Queued row to Sending, so two processes never deliver the same email.  A
  * claim older than {@see setClaimTimeout ClaimTimeout} belongs to a process that
- * died and returns to the queue.  A transient failure is retried after
+ * died and returns to the queue.  When that process is only slow, its claim is lost:
+ * {@see renewClaim} tells it not to send, and {@see markFailed} changes nothing.  An
+ * email whose own delivery takes longer than ClaimTimeout can still be sent twice.
+ * The store holds the claim of the {@see TEmailMessage} object that was claimed, so
+ * that object is the one to mark.  A transient failure is retried after
  * {@see setRetryDelay RetryDelay} seconds, doubled with each attempt, until
  * {@see setMaxAttempts MaxAttempts}.
  *
@@ -114,6 +118,9 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 		'bounce_action' => 16,
 	];
 
+	/** @var ?\WeakMap the claim tokens of the emails this process claimed, by TEmailMessage. */
+	private ?\WeakMap $_claims = null;
+
 	/** @var string the prefix of the table names. */
 	private string $_tablePrefix = 'email_';
 
@@ -170,6 +177,7 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 	{
 		$this->ensureTables();
 		$now = $this->getClock()->time();
+		$token = $status === TEmailStatus::Sending ? $this->createClaimToken() : null;
 		$content = fn (?string $value) => $this->fitContent($email, $value);
 		$transaction = $this->getDbConnection()->beginTransaction();
 		try {
@@ -185,7 +193,7 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 				'secure' => $email->getSecure() ? 1 : 0,
 				'status' => $status,
 				'attempts' => 0,
-				'claim_token' => $status === TEmailStatus::Sending ? bin2hex(random_bytes(8)) : null,
+				'claim_token' => $token,
 				'claimed_time' => $status === TEmailStatus::Sending ? $now : null,
 				'created_time' => $now,
 				'open_count' => 0,
@@ -209,6 +217,7 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 			$transaction->rollback();
 			throw $e;
 		}
+		$this->setClaimToken($email, $token);
 	}
 
 	/**
@@ -284,7 +293,61 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 	public function claimEmail(TEmailMessage $email): bool
 	{
 		$this->ensureTables();
-		return $this->claim('tracking_id = :id', [':id' => $email->getTrackingId()]);
+		$token = $this->claim('tracking_id = :id', [':id' => $email->getTrackingId()]);
+		$this->setClaimToken($email, $token);
+		return $token !== null;
+	}
+
+	/**
+	 * Restarts the {@see getClaimTimeout ClaimTimeout} of a claimed email.
+	 * @param TEmailMessage $email the claimed email.
+	 * @return bool whether this process still holds the email; when false it must not be sent.
+	 */
+	public function renewClaim(TEmailMessage $email): bool
+	{
+		if (($held = $this->getClaimToken($email)) === null) {
+			return false;
+		}
+		$this->ensureTables();
+		// The new token makes the UPDATE change the row; MySQL does not count a row that keeps its values.
+		$token = $this->createClaimToken();
+		$renewed = $this->execute(
+			'UPDATE ' . $this->getTableName('messages') . ' SET claim_token = :token, claimed_time = :now WHERE tracking_id = :id AND status = :sending AND claim_token = :held',
+			[':token' => $token, ':now' => $this->getClock()->time(), ':id' => $email->getTrackingId(), ':sending' => TEmailStatus::Sending, ':held' => $held]
+		) === 1;
+		$this->setClaimToken($email, $renewed ? $token : null);
+		return $renewed;
+	}
+
+	/**
+	 * @return string a new claim token.
+	 */
+	protected function createClaimToken(): string
+	{
+		return bin2hex(random_bytes(8));
+	}
+
+	/**
+	 * @param TEmailMessage $email the email.
+	 * @return ?string the token of the claim this process took on the email, null when it has none.
+	 */
+	protected function getClaimToken(TEmailMessage $email): ?string
+	{
+		return $this->_claims[$email] ?? null;
+	}
+
+	/**
+	 * @param TEmailMessage $email the email.
+	 * @param ?string $token the token of the claim this process took on the email, null for none.
+	 */
+	protected function setClaimToken(TEmailMessage $email, ?string $token): void
+	{
+		$this->_claims ??= new \WeakMap();
+		if ($token === null) {
+			unset($this->_claims[$email]);
+		} else {
+			$this->_claims[$email] = $token;
+		}
 	}
 
 	/**
@@ -307,7 +370,7 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 		}
 		$emails = [];
 		foreach ($this->getTableGateway($this->getTableName('messages'))->findAll($criteria)->readAll() as $row) {
-			if (!$this->claim('message_id = :id', [':id' => (int) $row['message_id']])) {
+			if (($token = $this->claim('message_id = :id', [':id' => (int) $row['message_id']])) === null) {
 				continue;
 			}
 			try {
@@ -317,6 +380,7 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 				continue;
 			}
 			$email->setStatus(TEmailStatus::Sending);
+			$this->setClaimToken($email, $token);
 			$emails[] = $email;
 		}
 		return $emails;
@@ -340,18 +404,21 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 	 * Moves one Queued row to Sending.
 	 * @param string $condition the SQL condition that selects the row.
 	 * @param array $parameters the named parameters of the condition.
-	 * @return bool whether the row was Queued and is now claimed.
+	 * @return ?string the token of the claim, null when the row was not Queued.
 	 */
-	protected function claim(string $condition, array $parameters): bool
+	protected function claim(string $condition, array $parameters): ?string
 	{
-		return $this->execute(
+		$token = $this->createClaimToken();
+		$claimed = $this->execute(
 			'UPDATE ' . $this->getTableName('messages') . ' SET status = :sending, claim_token = :token, claimed_time = :now WHERE ' . $condition . ' AND status = :queued',
-			[':sending' => TEmailStatus::Sending, ':token' => bin2hex(random_bytes(8)), ':now' => $this->getClock()->time(), ':queued' => TEmailStatus::Queued] + $parameters
+			[':sending' => TEmailStatus::Sending, ':token' => $token, ':now' => $this->getClock()->time(), ':queued' => TEmailStatus::Queued] + $parameters
 		) === 1;
+		return $claimed ? $token : null;
 	}
 
 	/**
-	 * Records that a transport accepted a claimed email.
+	 * Records that a transport accepted a claimed email.  The email was delivered even
+	 * when the claim is lost, so it leaves the queue and the claim of another process ends.
 	 * @param TEmailMessage $email the delivered email.
 	 */
 	public function markSent(TEmailMessage $email): void
@@ -361,6 +428,7 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 			'UPDATE ' . $this->getTableName('messages') . ' SET status = :status, attempts = attempts + 1, sent_time = :now, error_text = NULL, next_attempt_time = NULL, claim_token = NULL, claimed_time = NULL WHERE tracking_id = :id',
 			[':status' => TEmailStatus::Sent, ':now' => $this->getClock()->time(), ':id' => $email->getTrackingId()]
 		);
+		$this->setClaimToken($email, null);
 	}
 
 	/**
@@ -368,14 +436,18 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 	 * returns the email to the queue with a delay that doubles with each attempt, and
 	 * the files it attached by path are stored with their content.  When the error text
 	 * cannot be written, the status is written without it, so the row never stays Sending.
-	 * @param TEmailMessage $email the email.
+	 * When the claim is lost, the email belongs to another process and nothing is recorded.
+	 * @param TEmailMessage $email the claimed email.
 	 * @param string $error the reason of the failure.
 	 * @param bool $transient whether a later attempt may succeed.
-	 * @return string TEmailStatus::Queued when the email will be tried again, TEmailStatus::Failed otherwise.
+	 * @return string TEmailStatus::Queued when the email will be tried again, TEmailStatus::Failed otherwise; the stored status when the claim is lost.
 	 */
 	public function markFailed(TEmailMessage $email, string $error, bool $transient): string
 	{
 		$this->ensureTables();
+		if (($token = $this->getClaimToken($email)) === null) {
+			return $this->getStoredStatus($email);
+		}
 		$attempts = 1 + (int) $this->queryScalar('SELECT attempts FROM ' . $this->getTableName('messages') . ' WHERE tracking_id = :id', [':id' => $email->getTrackingId()]);
 		$retry = $transient && $attempts < $this->getMaxAttempts();
 		$status = $retry ? TEmailStatus::Queued : TEmailStatus::Failed;
@@ -384,18 +456,34 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 			':attempts' => $attempts,
 			':next' => $retry ? $this->getClock()->time() + $this->getRetryDelay() * (2 ** ($attempts - 1)) : null,
 			':id' => $email->getTrackingId(),
+			':sending' => TEmailStatus::Sending,
+			':token' => $token,
 		];
-		$sql = 'UPDATE ' . $this->getTableName('messages') . ' SET status = :status, attempts = :attempts, error_text = :error, next_attempt_time = :next, claim_token = NULL, claimed_time = NULL WHERE tracking_id = :id';
+		$sql = 'UPDATE ' . $this->getTableName('messages') . ' SET status = :status, attempts = :attempts, error_text = :error, next_attempt_time = :next, claim_token = NULL, claimed_time = NULL WHERE tracking_id = :id AND status = :sending AND claim_token = :token';
 		try {
-			$this->execute($sql, $parameters + [':error' => $this->fitText($error, self::MAX_ERROR_LENGTH)]);
+			$changed = $this->execute($sql, $parameters + [':error' => $this->fitText($error, self::MAX_ERROR_LENGTH)]);
 		} catch (TDbException $e) {
 			Prado::error('The error of email ' . $email->getTrackingId() . ' is not stored: ' . $e->getMessage(), static::class);
-			$this->execute($sql, $parameters + [':error' => null]);
+			$changed = $this->execute($sql, $parameters + [':error' => null]);
+		}
+		$this->setClaimToken($email, null);
+		if ($changed !== 1) {
+			return $this->getStoredStatus($email);
 		}
 		if ($retry && $this->hasPathFiles($email)) {
 			$this->execute('UPDATE ' . $this->getTableName('messages') . ' SET data = :data WHERE tracking_id = :id', [':data' => $this->encodeData($email, true), ':id' => $email->getTrackingId()]);
 		}
 		return $status;
+	}
+
+	/**
+	 * @param TEmailMessage $email the email.
+	 * @return string the TEmailStatus of the stored email, TEmailStatus::Failed when it is not stored.
+	 */
+	protected function getStoredStatus(TEmailMessage $email): string
+	{
+		$status = $this->queryScalar('SELECT status FROM ' . $this->getTableName('messages') . ' WHERE tracking_id = :id', [':id' => $email->getTrackingId()]);
+		return is_string($status) ? $status : TEmailStatus::Failed;
 	}
 
 	/**

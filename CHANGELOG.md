@@ -24,6 +24,9 @@ The package follows [Semantic Versioning](https://semver.org/) on its own 1.x re
 ### Known limits
 - A bounce is matched by its Message-ID and recipient, which a recipient of the email can forge for a co-recipient; `BounceThreshold` limits the effect. Per-recipient VERP Return-Paths, which would authenticate a bounce, are left for a later release.
 
+### Fixed
+- An email is no longer sent twice when a queue run outlasts `TDbEmailStore.ClaimTimeout`: `TEmailModule::sendQueued()` renews the claim of each email before it sends it (`IEmailStore::renewClaim()`) and skips one that another process took over, and `markFailed()` changes nothing once the claim is lost. One delivery that itself takes longer than `ClaimTimeout` can still be repeated.
+
 ### Fixed (audit of 34db597)
 - ADV-1: tracking URLs are built only from `TEmailModule.ServiceUrl`; the Host header of a request no longer reaches an email.
 - ADV-2: `TEmailBounceParser` scans parts by offset with limits on parts (100), nesting (5), and recipients (100), and `TEmailBounceTask` marks a message seen before it parses it, skips a message that fails, and fetches at most `MaxMessageSize` bytes (1 MiB).

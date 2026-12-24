@@ -210,13 +210,13 @@ class TDbEmailStoreTest extends TestCase
 		$this->assertSame([], $store->claimEmails(), 'the retry is not due yet');
 
 		$store->clock->setTime(1700000100);
-		$this->assertCount(1, $store->claimEmails());
-		$this->assertSame(TEmailStatus::Queued, $store->markFailed($email, 'timeout 2', true));
+		$this->assertCount(1, $claimed = $store->claimEmails());
+		$this->assertSame(TEmailStatus::Queued, $store->markFailed($claimed[0], 'timeout 2', true));
 		$this->assertSame(1700000300, $store->getEmailInfo($email->getTrackingId())['next_attempt_time'], 'the delay doubles');
 
 		$store->clock->setTime(1700000300);
-		$this->assertCount(1, $store->claimEmails());
-		$this->assertSame(TEmailStatus::Failed, $store->markFailed($email, 'timeout 3', true), 'the third attempt is the last');
+		$this->assertCount(1, $claimed = $store->claimEmails());
+		$this->assertSame(TEmailStatus::Failed, $store->markFailed($claimed[0], 'timeout 3', true), 'the third attempt is the last');
 		$info = $store->getEmailInfo($email->getTrackingId());
 		$this->assertSame(3, $info['attempts']);
 		$this->assertNull($info['next_attempt_time']);
@@ -256,6 +256,89 @@ class TDbEmailStoreTest extends TestCase
 		$claimed = $store->claimEmails();
 		$this->assertCount(1, $claimed);
 		$this->assertSame($email->getTrackingId(), $claimed[0]->getTrackingId());
+	}
+
+	/**
+	 * Has one process claim an email, its claim expire, and another process claim the email.
+	 * @return TEmailMessage[] the email of the slow process and the email of the other process.
+	 */
+	private function claimTwice(IEmailStore $store): array
+	{
+		$store->setClaimTimeout(600);
+		$store->addEmail($this->email(), TEmailStatus::Queued);
+		$slow = $store->claimEmails()[0];
+		$store->clock->setTime(1700000601);
+		$other = $store->claimEmails()[0];
+		$this->assertSame($slow->getTrackingId(), $other->getTrackingId());
+		return [$slow, $other];
+	}
+
+	public function testLostClaimDoesNotRequeueASentEmail()
+	{
+		$store = $this->newEmailStore(1700000000);
+		[$slow, $other] = $this->claimTwice($store);
+		$store->markSent($other);
+		$this->assertSame(TEmailStatus::Sent, $store->markFailed($slow, 'timeout', true));
+		$info = $store->getEmailInfo($slow->getTrackingId());
+		$this->assertSame(TEmailStatus::Sent, $info['status']);
+		$this->assertNull($info['error_text']);
+		$this->assertSame(1, $info['attempts']);
+		$store->clock->setTime(1700100000);
+		$this->assertSame([], $store->claimEmails(), 'a sent email is not sent again');
+	}
+
+	public function testLostClaimDoesNotReleaseTheClaimOfAnotherProcess()
+	{
+		$store = $this->newEmailStore(1700000000);
+		$store->setRetryDelay(0);
+		[$slow, $other] = $this->claimTwice($store);
+		$this->assertSame(TEmailStatus::Sending, $store->markFailed($slow, 'timeout', true));
+		$this->assertSame([], $store->claimEmails(), 'the other process still holds the email');
+		$this->assertSame(TEmailStatus::Queued, $store->markFailed($other, 'refused', true));
+		$info = $store->getEmailInfo($other->getTrackingId());
+		$this->assertSame('refused', $info['error_text']);
+		$this->assertSame(1, $info['attempts']);
+	}
+
+	public function testSentIsRecordedAfterTheClaimIsLost()
+	{
+		$store = $this->newEmailStore(1700000000);
+		[$slow, $other] = $this->claimTwice($store);
+		$store->markSent($slow);
+		$this->assertSame(TEmailStatus::Sent, $store->markFailed($other, 'timeout', true), 'the email was delivered');
+		$store->clock->setTime(1700100000);
+		$this->assertSame([], $store->claimEmails());
+	}
+
+	public function testRenewClaim()
+	{
+		$store = $this->newEmailStore(1700000000);
+		$store->setClaimTimeout(600);
+		$email = $this->email();
+		$this->assertFalse($store->renewClaim($email), 'an email that is not claimed');
+		$store->addEmail($email, TEmailStatus::Sending);
+		$this->assertTrue($store->renewClaim($email), 'at the time of the claim');
+		$store->clock->setTime(1700000500);
+		$this->assertTrue($store->renewClaim($email));
+		$this->assertFalse($store->renewClaim(clone $email), 'a copy does not hold the claim');
+		$store->clock->setTime(1700001100);
+		$this->assertSame([], $store->claimEmails(), 'the timeout starts again');
+		$store->clock->setTime(1700001101);
+		$this->assertCount(1, $claimed = $store->claimEmails());
+		$this->assertFalse($store->renewClaim($email), 'the claim is lost');
+		$this->assertTrue($store->renewClaim($claimed[0]));
+		$store->markSent($claimed[0]);
+		$this->assertFalse($store->renewClaim($claimed[0]), 'a sent email is not claimed');
+	}
+
+	public function testMarkFailedOfADeletedEmail()
+	{
+		$store = $this->newEmailStore(1700000000);
+		$email = $this->email();
+		$store->addEmail($email, TEmailStatus::Sending);
+		$store->clock->setTime(1700000100);
+		$this->assertSame(1, $store->deleteEmails(10, TEmailStatus::Sending));
+		$this->assertSame(TEmailStatus::Failed, $store->markFailed($email, 'timeout', true));
 	}
 
 	public function testOpenAndClick()

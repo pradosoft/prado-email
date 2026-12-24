@@ -29,7 +29,12 @@ use Prado\Email\TEmailMessage;
  * | Sending | {@see markSent} | Sent |
  * | Sending | {@see markFailed} | Queued for a retry, or Failed |
  *
- * A claim is atomic: of the processes that claim a queued email, one gets it.
+ * A claim is atomic: of the processes that claim a queued email, one gets it.  A store
+ * may end the claim of a process that takes too long and give the email to another.
+ * The first process has then lost its claim: {@see renewClaim} returns false and
+ * {@see markFailed} records nothing.  {@see markSent} always records, since the email
+ * was delivered.  A claim belongs to the TEmailMessage object that was claimed, or
+ * that was added as Sending.
  *
  * A stored email is identified by its {@see TEmailMessage::getTrackingId TrackingId}.  The
  * info of an email is an array of its stored fields: "tracking_id",
@@ -69,6 +74,14 @@ interface IEmailStore
 	public function claimEmails(int $limit = 0): array;
 
 	/**
+	 * Renews the claim of an email.  A process that claims several emails calls it before
+	 * it sends each one, since the claim may have ended while it sent the others.
+	 * @param TEmailMessage $email the claimed email.
+	 * @return bool whether this process still holds the email; when false it must not be sent.
+	 */
+	public function renewClaim(TEmailMessage $email): bool;
+
+	/**
 	 * Records that a transport accepted a claimed email.
 	 * @param TEmailMessage $email the delivered email.
 	 */
@@ -76,10 +89,10 @@ interface IEmailStore
 
 	/**
 	 * Records a failed delivery attempt of a claimed email.
-	 * @param TEmailMessage $email the email.
+	 * @param TEmailMessage $email the claimed email.
 	 * @param string $error the reason of the failure.
 	 * @param bool $transient whether a later attempt may succeed.
-	 * @return string TEmailStatus::Queued when the email will be tried again, TEmailStatus::Failed otherwise.
+	 * @return string TEmailStatus::Queued when the email will be tried again, TEmailStatus::Failed otherwise; the stored status when the claim is lost.
 	 */
 	public function markFailed(TEmailMessage $email, string $error, bool $transient): string;
 

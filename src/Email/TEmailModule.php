@@ -572,10 +572,11 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 	}
 
 	/**
-	 * Delivers queued emails of the store that are due.  A cron task calls it.
+	 * Delivers queued emails of the store that are due.  A cron task calls it.  An email
+	 * that another process took over while the ones before it were sent is skipped.
 	 * @param int $limit the most emails to deliver; 0 delivers all that are due.
 	 * @throws TConfigurationException when the module has no store.
-	 * @return int the number of emails sent.
+	 * @return int the number of emails that ended Sent.
 	 */
 	public function sendQueued(int $limit = 0): int
 	{
@@ -587,6 +588,9 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 			$email->setMailer($this);
 			$email->setStatus(TEmailStatus::Sending);
 			try {
+				if (!$store->renewClaim($email)) {
+					continue;
+				}
 				$count += $this->deliver($email) === TEmailStatus::Sent ? 1 : 0;
 			} catch (\Throwable $e) {
 				Prado::error('Queued email to ' . TEmailAddress::formatList($email->getTo()) . ' failed: ' . $e->getMessage(), static::class);
@@ -599,7 +603,7 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 	 * Hands a final email to the transport and records the result.
 	 * @param TEmailMessage $email the final email, claimed in the store when there is one.
 	 * @throws \Throwable when the delivery fails for a reason other than the transport refusing the email.
-	 * @return string TEmailStatus::Sent, TEmailStatus::Queued for a retry, or TEmailStatus::Failed.
+	 * @return string TEmailStatus::Sent, TEmailStatus::Queued for a retry, or TEmailStatus::Failed; after a failure with a lost claim, the stored status.
 	 */
 	protected function deliver(TEmailMessage $email): string
 	{
@@ -980,7 +984,8 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 
 	/**
 	 * Raised when a delivery attempt failed.  The Status of the email is Queued when
-	 * it will be tried again and Failed otherwise.  The event is also raised globally
+	 * it will be tried again and Failed otherwise.  When another process took the email
+	 * over during the attempt, it is the stored status, such as Sending or Sent.  The event is also raised globally
 	 * as fxEmailFailed.
 	 * @param TEmailEventParameter $param the parameter with the email and the exception.
 	 */
