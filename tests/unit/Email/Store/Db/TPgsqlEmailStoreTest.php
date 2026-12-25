@@ -7,13 +7,14 @@ use Prado\Test\Unit\PradoUnit;
 
 /**
  * The TDbEmailStore tests on PostgreSQL, in the database prado_email_unitest.  The
- * prado_unitest role creates the database when it does not exist.
+ * prado_unitest role creates the database when it does not exist, through the postgres
+ * database.  PRADO's own tests drop and create the prado_unitest database.
  */
 class TPgsqlEmailStoreTest extends TServerEmailStoreTestCase
 {
 	protected function openConnection()
 	{
-		$server = PradoUnit::setupPgsqlConnection('prado_unitest');
+		$server = PradoUnit::setupPgsqlConnection('postgres');
 		if (!($server instanceof TDbConnection)) {
 			return $server;
 		}
