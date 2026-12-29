@@ -22,13 +22,16 @@ namespace Prado\Email\Bounce;
  *   body, or 5.0.0.
  * - Any other message gives no bounces.
  *
+ * {@see parseComplaint} reads a spam complaint from the report of a feedback loop
+ * (RFC 5965, `message/feedback-report`), which providers send to the same mailbox.
+ *
  * The original Message-ID comes from, in order: the DSN's X-Original-Message-ID, the
  * Message-ID of the returned headers (`text/rfc822-headers` or `message/rfc822`), and
  * the bounce's In-Reply-To or References header.
  *
  * Anyone can send a message to the bounce address, so the parser bounds its work.
  * It scans the message by offsets without copying its parts, and it decodes only the
- * first delivery-status part and the first returned headers.
+ * first delivery-status part, the first feedback report, and the first returned headers.
  *
  * | Limit | Value | Past it |
  * |---|---|---|
@@ -59,6 +62,12 @@ class TEmailBounceParser
 	/** The content types of a delivery-status part. */
 	protected const STATUS_TYPES = ['message/delivery-status', 'message/global-delivery-status'];
 
+	/** The content type of a feedback report. */
+	protected const FEEDBACK_TYPE = 'message/feedback-report';
+
+	/** The feedback type that is a spam complaint. */
+	protected const COMPLAINT_TYPE = 'abuse';
+
 	/** The content types of a part that returns the headers of the original message. */
 	protected const RETURNED_TYPES = ['text/rfc822-headers', 'message/rfc822', 'message/global', 'message/global-headers'];
 
@@ -72,7 +81,7 @@ class TEmailBounceParser
 		$message = str_replace(["\r\n", "\r"], "\n", $message);
 		$end = strlen($message);
 		[$headers, $bodyStart] = static::readHeaders($message, 0, $end);
-		$found = ['status' => null, 'returned' => null];
+		$found = ['status' => null, 'feedback' => null, 'returned' => null];
 		$count = 0;
 		$this->findParts($message, $headers, $bodyStart, $end, 0, $found, $count);
 		$originalId = (string) ($found['returned']['message-id'][0] ?? '');
@@ -86,14 +95,42 @@ class TEmailBounceParser
 	}
 
 	/**
-	 * Finds the first delivery-status part and the first returned headers in an entity
-	 * of the message, within {@see MAX_PARTS} and {@see MAX_DEPTH}.
+	 * Reads a raw message as the feedback report of a spam complaint (RFC 5965).  A
+	 * report of another feedback type, such as "not-spam", is not a complaint.
+	 * @param string $message the raw RFC 5322 message, headers and body.
+	 * @return ?TEmailComplaint the complaint, null when the message is not one.
+	 */
+	public function parseComplaint(string $message): ?TEmailComplaint
+	{
+		$message = str_replace(["\r\n", "\r"], "\n", $message);
+		$end = strlen($message);
+		[$headers, $bodyStart] = static::readHeaders($message, 0, $end);
+		$found = ['status' => null, 'feedback' => null, 'returned' => null];
+		$count = 0;
+		$this->findParts($message, $headers, $bodyStart, $end, 0, $found, $count);
+		if ($found['feedback'] === null) {
+			return null;
+		}
+		$fields = static::parseHeaders($found['feedback']);
+		if (strtolower($fields['feedback-type'][0] ?? '') !== static::COMPLAINT_TYPE) {
+			return null;
+		}
+		$recipients = array_map([static::class, 'stripAddressType'], array_slice($fields['original-rcpt-to'] ?? [], 0, static::MAX_RECIPIENTS));
+		return new TEmailComplaint(
+			array_values(array_unique(array_filter($recipients, fn (string $recipient) => $recipient !== ''))),
+			(string) ($found['returned']['message-id'][0] ?? '')
+		);
+	}
+
+	/**
+	 * Finds the first delivery-status part, feedback report, and returned headers in an
+	 * entity of the message, within {@see MAX_PARTS} and {@see MAX_DEPTH}.
 	 * @param string $message the whole message with "\n" line endings.
 	 * @param array $headers the headers of the entity.
 	 * @param int $start the offset of the body of the entity.
 	 * @param int $end the offset after the body of the entity.
 	 * @param int $depth the nesting depth of the entity.
-	 * @param array $found the "status" content and the "returned" headers found so far, by reference.
+	 * @param array $found the "status" and "feedback" contents and the "returned" headers found so far, by reference.
 	 * @param int $count the number of parts read so far, by reference.
 	 */
 	protected function findParts(string $message, array $headers, int $start, int $end, int $depth, array &$found, int &$count): void
@@ -109,6 +146,8 @@ class TEmailBounceParser
 		}
 		if ($found['status'] === null && in_array($type, static::STATUS_TYPES, true)) {
 			$found['status'] = static::decodeContent((string) substr($message, $start, $end - $start), (string) ($headers['content-transfer-encoding'][0] ?? ''));
+		} elseif ($found['feedback'] === null && $type === static::FEEDBACK_TYPE) {
+			$found['feedback'] = static::decodeContent((string) substr($message, $start, $end - $start), (string) ($headers['content-transfer-encoding'][0] ?? ''));
 		} elseif ($found['returned'] === null && in_array($type, static::RETURNED_TYPES, true)) {
 			$content = static::decodeContent((string) substr($message, $start, $end - $start), (string) ($headers['content-transfer-encoding'][0] ?? ''));
 			$found['returned'] = static::readHeaders($content, 0, strlen($content))[0];

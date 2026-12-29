@@ -131,7 +131,8 @@ use Prado\Xml\TXmlElement;
  *
  * The module offers its cron tasks to the cron module: {@see TEmailQueueTask},
  * {@see TEmailCleanupTask}, and {@see TEmailBounceTask}.  {@see processBounceMessage}
- * takes a bounce message, records it in the store, and raises onBounce.  In the
+ * takes a bounce message, records it in the store, and raises onBounce;
+ * {@see processComplaintMessage} does so for the spam complaint of a feedback loop.  In the
  * shell the module adds the "email" action ({@see TShellEmailAction}).
  *
  * @author Brad Anderson <belisoful@icloud.com>
@@ -785,6 +786,35 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 		}
 		$this->onComplaint(new TEmailTrackingEventParameter($trackingId, $info));
 		return $info;
+	}
+
+	/**
+	 * Reads a raw message, such as one from the mailbox of the Return-Path, as the
+	 * report of a feedback loop and passes the spam complaint to {@see recordComplaint}.
+	 *
+	 * Anyone can send a report, and a complaint suppresses at once.  A report is
+	 * recorded only for a stored email with one recipient, and only when it names that
+	 * recipient or nobody, so a recipient of an email cannot suppress a co-recipient.
+	 * A complaint that is not recorded is logged.
+	 * @param string $message the raw message, headers and body.
+	 * @return ?array the info of the email with "suppressed", null when the message is not a complaint or is not recorded.
+	 */
+	public function processComplaintMessage(string $message): ?array
+	{
+		if (($complaint = (new TEmailBounceParser())->parseComplaint($message)) === null || ($store = $this->getStore()) === null) {
+			return null;
+		}
+		if (($trackingId = $store->findTrackingId($complaint->getOriginalMessageId())) === null) {
+			Prado::warning('A spam complaint is not recorded: it names no stored email.', static::class);
+			return null;
+		}
+		$addresses = array_map(fn (array $recipient) => strtolower($recipient['address']), $store->getEmailInfo($trackingId)['recipients'] ?? []);
+		$named = array_map('strtolower', $complaint->getRecipients());
+		if (count($addresses) !== 1 || ($named && !in_array($addresses[0], $named, true))) {
+			Prado::warning("A spam complaint about the email {$trackingId} is not recorded: the email has several recipients or the report names another address.", static::class);
+			return null;
+		}
+		return $this->recordComplaint($trackingId, $addresses[0]);
 	}
 
 	/**

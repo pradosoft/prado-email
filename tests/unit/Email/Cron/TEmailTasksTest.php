@@ -9,6 +9,7 @@ use Prado\Email\Cron\TEmailQueueTask;
 use Prado\Email\Mailbox\IEmailMailbox;
 use Prado\Email\Mailbox\TImapMailbox;
 use Prado\Email\TEmailMessage;
+use Prado\Email\Store\TEmailSuppressionReason;
 use Prado\Email\TEmailModule;
 use Prado\Email\TEmailSendMode;
 use Prado\Email\TEmailStatus;
@@ -209,6 +210,20 @@ class TEmailTasksTest extends TestCase
 		$this->assertTrue($mailbox->closed);
 		$this->assertSame(['4', '7'], $mailbox->seen);
 		$this->assertSame(['ann@example.com'], $this->_store->getSuppressed(['ann@example.com']));
+	}
+
+	public function testBounceTaskRecordsAComplaint()
+	{
+		$module = $this->module();
+		$email = $this->email('ann@example.com');
+		$module->sendEmail($email);
+		$complaint = "Content-Type: multipart/report; report-type=feedback-report; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: message/feedback-report\r\n\r\nFeedback-Type: abuse\r\nOriginal-Rcpt-To: ann@example.com\r\n"
+			. "\r\n--b\r\nContent-Type: text/rfc822-headers\r\n\r\nMessage-ID: <" . $email->getMessageId() . ">\r\n--b--\r\n";
+		$mailbox = new TEmailTasksTestMailbox([4 => "Subject: hello\r\n\r\nNot a complaint.", 7 => $complaint]);
+		$this->bounceTask($module, $mailbox)->execute(null);
+		$this->assertSame(['4', '7'], $mailbox->seen);
+		$this->assertSame(['ann@example.com'], $this->_store->getSuppressed(['ann@example.com']));
+		$this->assertSame(TEmailSuppressionReason::Complaint, $this->_store->getSuppressions()[0]['reason']);
 	}
 
 	public function testBounceTaskSkipsAMessageThatFails()

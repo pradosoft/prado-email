@@ -649,4 +649,55 @@ class TEmailModuleTest extends TestCase
 			$this->assertSame('SUMMARY:{{NAME}}', $email->getAlternatives()[0]->getContent());
 		}
 	}
+
+	private function complaint(string $messageId, string $fields = "Original-Rcpt-To: <ann@example.com>\r\n", string $type = 'abuse'): string
+	{
+		return "From: fbl@provider.example\r\nContent-Type: multipart/report; report-type=feedback-report; boundary=\"b\"\r\n\r\n"
+			. "--b\r\nContent-Type: text/plain\r\n\r\nAn abuse report.\r\n"
+			. "--b\r\nContent-Type: message/feedback-report\r\n\r\nFeedback-Type: {$type}\r\nUser-Agent: Loop/1.0\r\nVersion: 1\r\n{$fields}"
+			. "\r\n--b\r\nContent-Type: message/rfc822\r\n\r\nMessage-ID: <{$messageId}>\r\nSubject: Hello\r\n\r\nHi\r\n--b--\r\n";
+	}
+
+	public function testProcessComplaintMessage()
+	{
+		$module = $this->module($store = $this->newEmailStore());
+		$events = [];
+		$module->attachEventHandler('onComplaint', function ($sender, $param) use (&$events) {
+			$events[] = [$param->getTrackingId(), $param->getSuppressed()];
+		});
+		$module->sendEmail($named = $this->email('ann@example.com'));
+		$info = $module->processComplaintMessage($this->complaint($named->getMessageId(), "Original-Rcpt-To: <Ann@Example.com>\r\n"));
+		$this->assertSame('ann@example.com', $info['suppressed']);
+		$this->assertSame(['ann@example.com'], $store->getSuppressed(['ann@example.com']));
+
+		$module->sendEmail($redacted = $this->email('bob@example.com'));
+		$this->assertSame('bob@example.com', $module->processComplaintMessage($this->complaint($redacted->getMessageId(), ''))['suppressed']);
+		$this->assertSame([[$named->getTrackingId(), 'ann@example.com'], [$redacted->getTrackingId(), 'bob@example.com']], $events);
+	}
+
+	public function testProcessComplaintMessageRecordsNoForgery()
+	{
+		$module = $this->module($store = $this->newEmailStore());
+		$raised = 0;
+		$module->attachEventHandler('onComplaint', function () use (&$raised) {
+			$raised++;
+		});
+		$shared = $this->email('ann@example.com');
+		$shared->addCc('victim@example.com');
+		$module->sendEmail($shared);
+		$module->sendEmail($single = $this->email('ann@example.com'));
+
+		$this->assertNull($module->processComplaintMessage($this->complaint($shared->getMessageId(), "Original-Rcpt-To: victim@example.com\r\n")), 'a co-recipient cannot be suppressed');
+		$this->assertNull($module->processComplaintMessage($this->complaint($shared->getMessageId(), '')));
+		$this->assertNull($module->processComplaintMessage($this->complaint($single->getMessageId(), "Original-Rcpt-To: victim@example.com\r\n")), 'the report names another address');
+		$this->assertNull($module->processComplaintMessage($this->complaint('unknown@example.com')));
+		$this->assertNull($module->processComplaintMessage($this->complaint($single->getMessageId(), '', 'not-spam')));
+		$this->assertSame([], $store->getSuppressed(['ann@example.com', 'victim@example.com']));
+		$this->assertSame(0, $raised);
+	}
+
+	public function testProcessComplaintMessageWithoutStore()
+	{
+		$this->assertNull($this->module()->processComplaintMessage($this->complaint('m1@example.com')));
+	}
 }
