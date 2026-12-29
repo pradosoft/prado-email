@@ -34,6 +34,7 @@ class TEmailBounce extends \Prado\TComponent
 	 * @param string $diagnosticCode the remote server's reason, empty when absent.
 	 * @param string $originalMessageId the Message-ID of the bounced email, empty when unknown.
 	 * @param string $remoteMta the remote mail server, empty when absent.
+	 * @param string $originalRecipient the address the email was sent to, empty when the report does not say.
 	 */
 	public function __construct(
 		private string $recipient,
@@ -41,7 +42,8 @@ class TEmailBounce extends \Prado\TComponent
 		private string $status,
 		private string $diagnosticCode = '',
 		private string $originalMessageId = '',
-		private string $remoteMta = ''
+		private string $remoteMta = '',
+		private string $originalRecipient = ''
 	) {
 		parent::__construct();
 	}
@@ -52,6 +54,14 @@ class TEmailBounce extends \Prado\TComponent
 	public function getRecipient(): string
 	{
 		return $this->recipient;
+	}
+
+	/**
+	 * @return string the address the email was sent to, which differs from the Recipient when a server forwarded it; empty when the report does not say.
+	 */
+	public function getOriginalRecipient(): string
+	{
+		return $this->originalRecipient;
 	}
 
 	/**

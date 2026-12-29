@@ -26,6 +26,8 @@ The package follows [Semantic Versioning](https://semver.org/) on its own 1.x re
 - A bounce is matched by its Message-ID and recipient, which a recipient of the email can forge for a co-recipient; `BounceThreshold` limits the effect. Per-recipient VERP Return-Paths, which would authenticate a bounce, are left for a later release.
 
 ### Fixed
+- A bounce from an address that the recipient's server forwarded to is recorded on the recipient, which the DSN names in `Original-Recipient` (`TEmailBounce::getOriginalRecipient()`) (#5).
+- `TEmailBounceParser` reads the plain-text bounces of qmail (#6).
 - An email is no longer sent twice when a queue run outlasts `TDbEmailStore.ClaimTimeout`: `TEmailModule::sendQueued()` renews the claim of each email before it sends it (`IEmailStore::renewClaim()`) and skips one that another process took over, and `markFailed()` changes nothing once the claim is lost. One delivery that itself takes longer than `ClaimTimeout` can still be repeated.
 
 ### Fixed (audit of 34db597)

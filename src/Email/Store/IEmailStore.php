@@ -159,7 +159,8 @@ interface IEmailStore
 	public function recordUnsubscribe(string $trackingId): ?array;
 
 	/**
-	 * Records a bounce on the recipient of the email it reports.  A permanent bounce
+	 * Records a bounce on the recipient of the email it reports: the bounced address, or
+	 * the original recipient when a server forwarded the email.  A permanent bounce
 	 * suppresses the address for every email.
 	 * @param TEmailBounce $bounce the bounce of one recipient.
 	 * @return ?array the info of the email with "suppressed", the suppressed address or null; null when no email and recipient match.

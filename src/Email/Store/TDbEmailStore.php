@@ -677,8 +677,9 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 
 	/**
 	 * Records a bounce on the recipient of the email it reports.  The email is found
-	 * by Message-ID, and the bounced address must be one of its recipients.  The address
-	 * is suppressed for every email when it has permanent bounces from
+	 * by Message-ID, and the bounced address must be one of its recipients.  When it is
+	 * not, as after a forward, the original recipient that the bounce names must be one.
+	 * The address is suppressed for every email when it has permanent bounces from
 	 * {@see getBounceThreshold BounceThreshold} different emails.
 	 * @param TEmailBounce $bounce the bounce of one recipient.
 	 * @return ?array the info of the email with "suppressed", the suppressed address or null; null when no email and recipient match.
@@ -690,12 +691,11 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 			return null;
 		}
 		$info = $this->createInfo($row);
-		$key = strtolower(trim($bounce->getRecipient()));
-		$matches = array_values(array_filter($info['recipients'], fn (array $recipient) => strtolower($recipient['address']) === $key));
-		if (!$matches) {
+		$addresses = array_map(fn (array $recipient) => strtolower($recipient['address']), $info['recipients']);
+		$named = [strtolower(trim($bounce->getRecipient())), strtolower(trim($bounce->getOriginalRecipient()))];
+		if (($address = array_values(array_intersect($named, $addresses))[0] ?? null) === null) {
 			return null;
 		}
-		$address = strtolower($matches[0]['address']);
 		$this->execute(
 			'UPDATE ' . $this->getTableName('recipients') . ' SET bounce_status = :status, bounce_action = :action, bounce_diagnostic = :diagnostic, bounced_time = :now WHERE message_id = :message AND address_key = :address',
 			[

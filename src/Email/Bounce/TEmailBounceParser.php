@@ -20,6 +20,8 @@ namespace Prado\Email\Bounce;
  * - A message without a DSN part that has an X-Failed-Recipients header gives one
  *   bounce per listed address.  The status is the first enhanced status code in the
  *   body, or 5.0.0.
+ * - A message with neither whose body begins as a qmail-send bounce does
+ *   (https://cr.yp.to/proto/qsbmf.txt) gives one bounce per failure paragraph.
  * - Any other message gives no bounces.
  *
  * The original Message-ID comes from, in order: the DSN's X-Original-Message-ID, the
@@ -56,6 +58,9 @@ class TEmailBounceParser
 	/** The most bounces read from one message. */
 	public const MAX_RECIPIENTS = 100;
 
+	/** What the body of a qmail-send bounce begins with. */
+	protected const QMAIL_INTRODUCTION = 'Hi. This is the';
+
 	/** The content types of a delivery-status part. */
 	protected const STATUS_TYPES = ['message/delivery-status', 'message/global-delivery-status'];
 
@@ -82,7 +87,8 @@ class TEmailBounceParser
 		if ($found['status'] !== null) {
 			return $this->parseDeliveryStatus($found['status'], $originalId);
 		}
-		return $this->parseFailedRecipients($headers, (string) substr($message, $bodyStart), $originalId);
+		$body = (string) substr($message, $bodyStart);
+		return $this->parseFailedRecipients($headers, $body, $originalId) ?: $this->parseQmailBounce($headers, $body, $originalId);
 	}
 
 	/**
@@ -198,17 +204,20 @@ class TEmailBounceParser
 				continue;
 			}
 			$recipient = static::stripAddressType((string) ($fields['final-recipient'][0] ?? $fields['original-recipient'][0] ?? ''));
-			if ($recipient === '' || isset($bounces[strtolower($recipient)])) {
+			$original = static::stripAddressType((string) ($fields['original-recipient'][0] ?? ''));
+			$key = strtolower($recipient . "\n" . $original);
+			if ($recipient === '' || isset($bounces[$key])) {
 				continue;
 			}
 			$code = preg_match('/\b([245]\.\d{1,3}\.\d{1,3})\b/', (string) ($fields['status'][0] ?? ''), $m) ? $m[1] : ($action === 'delayed' ? '4.0.0' : '5.0.0');
-			$bounces[strtolower($recipient)] = new TEmailBounce(
+			$bounces[$key] = new TEmailBounce(
 				$recipient,
 				$action,
 				$code,
 				static::stripAddressType((string) ($fields['diagnostic-code'][0] ?? '')),
 				$originalId,
-				static::stripAddressType((string) ($fields['remote-mta'][0] ?? ''))
+				static::stripAddressType((string) ($fields['remote-mta'][0] ?? '')),
+				$original
 			);
 		}
 		return array_values($bounces);
@@ -242,6 +251,57 @@ class TEmailBounceParser
 			$bounces[] = new TEmailBounce($recipient, $code[0] === '4' ? 'delayed' : 'failed', $code, $diagnostic, $originalId);
 		}
 		return $bounces;
+	}
+
+	/**
+	 * Reads a plain-text bounce in the qmail-send bounce message format.  Its body is an
+	 * introduction, a paragraph per failed recipient that begins with "<address>:", a
+	 * paragraph that begins with "-", and the original message.
+	 * @param array $headers the message headers.
+	 * @param string $body the message body.
+	 * @param string $originalId the Message-ID found in the headers.
+	 * @return TEmailBounce[] the failed recipients; empty when the body has another format.
+	 */
+	protected function parseQmailBounce(array $headers, string $body, string $originalId): array
+	{
+		$body = ltrim(static::decodeContent($body, (string) ($headers['content-transfer-encoding'][0] ?? '')), "\n");
+		if (!str_starts_with($body, static::QMAIL_INTRODUCTION)) {
+			return [];
+		}
+		$failures = [];
+		$end = strlen($body);
+		$pos = strpos($body, "\n\n");
+		while ($pos !== false && ($start = $pos + 2) < $end) {
+			$pos = strpos($body, "\n\n", $start);
+			if ($body[$start] === '-') {
+				$returned = $pos === false ? [] : static::readHeaders($body, $pos + 2, $end)[0];
+				$originalId = (string) ($returned['message-id'][0] ?? $originalId);
+				break;
+			}
+			$paragraph = (string) substr($body, $start, ($pos === false ? $end : $pos) - $start);
+			if (count($failures) < static::MAX_RECIPIENTS && preg_match('/^<([^\n]+)>:[ \t]*(?:\n(.*))?$/s', $paragraph, $m)) {
+				$failures[strtolower($m[1])] ??= [$m[1], trim($m[2] ?? '')];
+			}
+		}
+		$bounces = [];
+		foreach ($failures as [$recipient, $diagnostic]) {
+			$bounces[] = new TEmailBounce($recipient, 'failed', static::findStatus($diagnostic), $diagnostic, $originalId);
+		}
+		return $bounces;
+	}
+
+	/**
+	 * Finds the status in the free text of a failure: its enhanced status code, or the
+	 * class of its SMTP reply code.  A part of an IP address is not a status.
+	 * @param string $text the text.
+	 * @return string the enhanced status code, 5.0.0 when the text has none.
+	 */
+	protected static function findStatus(string $text): string
+	{
+		if (preg_match('/(?<![\d.])[45]\.\d{1,3}\.\d{1,3}(?!\.?\d)/', $text, $m)) {
+			return $m[0];
+		}
+		return preg_match('/(?<![\d.])([45])[0-5]\d[ -]/', $text, $m) ? $m[1] . '.0.0' : '5.0.0';
 	}
 
 	/**
