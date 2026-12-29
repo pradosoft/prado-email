@@ -9,6 +9,7 @@ The package follows [Semantic Versioning](https://semver.org/) on its own 1.x re
 - `Prado\Email\Log\TEmailLogRouteBehavior` and `TEmailModuleLogRoute` send the messages of a `TEmailLogRoute` through a `TEmailModule`. They replace `TEmailLogRoute.EmailModuleID` of #1524.
 - `composer.json` `extra.prado`: the module class (`<module id="pradosoft/prado-email" />`), the class map, and the message files. The three visitor messages of `TEmailService` are in `config/visitor-messages.txt` with French, Indonesian, and Chinese translations.
 - `TEmailMessage::addAlternative()`, `getAlternatives()`, and `setAlternatives()` add the content in other formats, such as `text/calendar; method=REQUEST` for an invitation (RFC 6047), as `TEmailAlternative` objects. `TEmailMimeBuilder` writes them in the `multipart/alternative` after the Text and the Html, and `TDbEmailStore` keeps them for a queued email.
+- `TEmailBounceTask` and `email/bounce` record the spam complaints that a feedback loop reports by email (RFC 5965). `TEmailBounceParser::parseComplaint()` reads a report into a `TEmailComplaint`, and `TEmailModule::processComplaintMessage()` suppresses the address. A report can be forged, so it counts only for an email with one recipient and when it names that recipient or nobody (#3).
 
 ### Changed from #1524
 - `TEmail` is renamed `TEmailMessage`. No alias is kept; the class never shipped.

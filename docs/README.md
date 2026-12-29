@@ -11,7 +11,7 @@ The package README covers installation, configuration, sending, and the log rout
 | Delivery | `Transport/TSmtpTransport`, `Transport/TMailTransport`, `Transport/TFileTransport`, `Net/TEmailSocketConnection` |
 | Queue, log, suppression | `Store/TDbEmailStore`, `Cron/TEmailQueueTask`, `Cron/TEmailCleanupTask` |
 | Tracking | `TEmailService`, `TEmailTrackingEventParameter` |
-| Bounces | `Bounce/TEmailBounceParser`, `Mailbox/TImapMailbox`, `Cron/TEmailBounceTask` |
+| Bounces and spam complaints | `Bounce/TEmailBounceParser`, `Mailbox/TImapMailbox`, `Cron/TEmailBounceTask` |
 | Shell | `Shell/TShellEmailAction` (`email/send`, `log`, `show`, `flush`, `bounce`, `test`) |
 | Log route | `Log/TEmailLogRouteBehavior`, `Log/TEmailModuleLogRoute` |
 

@@ -30,7 +30,7 @@ use Prado\Shell\TShellWriter;
  * | `email/log [@user] [count]` | lists stored emails, newest first |
  * | `email/show <tracking-id>` | shows one stored email |
  * | `email/flush <days>` | deletes stored emails older than the days, except queued ones |
- * | `email/bounce [file]` | processes a bounce message from the file or standard input |
+ * | `email/bounce [file]` | processes a bounce or spam complaint message from the file or standard input |
  * | `email/test <address>` | sends a test email to the address |
  *
  * `email/bounce` reads standard input so a mail server can pipe the bounces of the
@@ -55,7 +55,7 @@ class TShellEmailAction extends TShellAction
 		'Lists stored emails, newest first: \'@user\' for one user, and the count (default 20).',
 		'Shows one stored email by tracking ID.',
 		'Deletes stored emails older than the days, except queued emails.',
-		'Processes a bounce message from the file, or from standard input.',
+		'Processes a bounce or spam complaint message from the file, or from standard input.',
 		'Sends a test email to the address.',
 	];
 
@@ -227,7 +227,7 @@ class TShellEmailAction extends TShellAction
 	}
 
 	/**
-	 * Processes one bounce message from a file or standard input.
+	 * Processes one bounce or spam complaint message from a file or standard input.
 	 * @param array $args the command arguments: an optional file.
 	 * @return bool true.
 	 */
@@ -245,6 +245,10 @@ class TShellEmailAction extends TShellAction
 		$bounces = $module->processBounceMessage($message);
 		foreach ($bounces as $bounce) {
 			$this->getWriter()->writeLine(static::escape($bounce->getRecipient() . ' ' . $bounce->getStatus() . ' ' . $bounce->getAction()), $bounce->getIsPermanent() ? TShellWriter::RED : TShellWriter::YELLOW);
+		}
+		if (!$bounces && ($info = $module->processComplaintMessage($message)) !== null) {
+			$this->getWriter()->writeLine(static::escape($info['suppressed'] . ' reported ' . $info['tracking_id'] . ' as spam'), TShellWriter::RED);
+			return true;
 		}
 		$this->getWriter()->writeLine(count($bounces) . ' bounced recipients.');
 		return true;

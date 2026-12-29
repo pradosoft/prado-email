@@ -22,7 +22,8 @@ use Prado\TPropertyValue;
  * TEmailBounceTask reads the unseen messages of the mailbox that receives
  * bounces, the Return-Path of the emails, and hands each to
  * {@see \Prado\Email\TEmailModule::processBounceMessage}.  A message that is not
- * a bounce is ignored.
+ * a bounce goes to {@see \Prado\Email\TEmailModule::processComplaintMessage}, so the
+ * mailbox can receive the reports of feedback loops too.  Any other message is ignored.
  *
  * Anyone can send to the bounce address, so one message must not stop the task.
  * Each message is marked seen before it is fetched and parsed, and a failure of one
@@ -65,7 +66,7 @@ class TEmailBounceTask extends TEmailTask
 	{
 		$module = $this->getEmailModule();
 		$mailbox = $this->createMailbox();
-		$messages = $bounces = $failed = 0;
+		$messages = $bounces = $complaints = $failed = 0;
 		try {
 			$mailbox->open();
 			$ids = $mailbox->getUnseenMessageIds();
@@ -75,7 +76,12 @@ class TEmailBounceTask extends TEmailTask
 			foreach ($ids as $id) {
 				try {
 					$mailbox->markSeen($id);
-					$bounces += count($module->processBounceMessage($mailbox->fetchMessage($id)));
+					$message = $mailbox->fetchMessage($id);
+					$recipients = count($module->processBounceMessage($message));
+					$bounces += $recipients;
+					if ($recipients === 0 && $module->processComplaintMessage($message) !== null) {
+						$complaints++;
+					}
 					$messages++;
 				} catch (\Throwable $e) {
 					$failed++;
@@ -85,7 +91,7 @@ class TEmailBounceTask extends TEmailTask
 		} finally {
 			$mailbox->close();
 		}
-		$this->writeLine($cronModule, "Processed {$messages} messages with {$bounces} bounced recipients" . ($failed ? ", skipped {$failed}" : ''));
+		$this->writeLine($cronModule, "Processed {$messages} messages with {$bounces} bounced recipients" . ($complaints ? " and {$complaints} spam complaints" : '') . ($failed ? ", skipped {$failed}" : ''));
 	}
 
 	/**

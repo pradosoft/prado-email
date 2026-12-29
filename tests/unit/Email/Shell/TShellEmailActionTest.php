@@ -162,6 +162,20 @@ class TShellEmailActionTest extends TestCase
 		$this->assertStringContainsString('not found.', $this->_output->flush());
 	}
 
+	public function testBounceReadsAComplaint()
+	{
+		$email = $this->email();
+		$this->_module->sendEmail($email);
+		fwrite($this->_input, "Content-Type: multipart/report; report-type=feedback-report; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: message/feedback-report\r\n\r\nFeedback-Type: abuse\r\nOriginal-Rcpt-To: ann@example.com\r\n"
+			. "\r\n--b\r\nContent-Type: text/rfc822-headers\r\n\r\nMessage-ID: <" . $email->getMessageId() . ">\r\n--b--\r\n");
+		rewind($this->_input);
+		$this->_action->actionBounce(['email/bounce']);
+		$output = $this->_output->flush();
+		$this->assertStringContainsString('ann@example.com reported ' . $email->getTrackingId() . ' as spam', $output);
+		$this->assertStringNotContainsString('bounced recipients', $output);
+		$this->assertSame(['ann@example.com'], $this->_store->getSuppressed(['ann@example.com']));
+	}
+
 	public function testTest()
 	{
 		$this->_action->actionTest(['email/test', 'ann@example.com']);

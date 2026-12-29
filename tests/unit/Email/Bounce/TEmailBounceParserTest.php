@@ -5,6 +5,7 @@ namespace Prado\Test\Unit\Email\Bounce;
 use PHPUnit\Framework\TestCase;
 use Prado\Email\Bounce\TEmailBounce;
 use Prado\Email\Bounce\TEmailBounceParser;
+use Prado\Email\Bounce\TEmailComplaint;
 
 class TEmailBounceParserTest extends TestCase
 {
@@ -168,5 +169,53 @@ class TEmailBounceParserTest extends TestCase
 		$this->assertCount(TEmailBounceParser::MAX_RECIPIENTS - 1, $bounces);
 		$this->assertSame('a@example.com', $bounces[0]->getRecipient());
 		$this->assertSame('r1@example.com', $bounces[1]->getRecipient());
+	}
+
+	private function complaint(string $messageId, string $fields = "Original-Rcpt-To: <ann@example.com>\r\n", string $type = 'abuse'): string
+	{
+		return "From: fbl@provider.example\r\nContent-Type: multipart/report; report-type=feedback-report; boundary=\"b\"\r\n\r\n"
+			. "--b\r\nContent-Type: text/plain\r\n\r\nAn abuse report.\r\n"
+			. "--b\r\nContent-Type: message/feedback-report\r\n\r\nFeedback-Type: {$type}\r\nUser-Agent: Loop/1.0\r\nVersion: 1\r\n{$fields}"
+			. "\r\n--b\r\nContent-Type: message/rfc822\r\n\r\nMessage-ID: <{$messageId}>\r\nSubject: Hello\r\n\r\nHi\r\n--b--\r\n";
+	}
+
+	public function testParsesAComplaint()
+	{
+		$parser = new TEmailBounceParser();
+		$message = $this->complaint('m1@example.com', "Original-Rcpt-To: <Ann@example.com>\r\nOriginal-Rcpt-To: rfc822; bob@example.com\r\nOriginal-Rcpt-To: bob@example.com\r\n", 'Abuse');
+		$complaint = $parser->parseComplaint($message);
+		$this->assertInstanceOf(TEmailComplaint::class, $complaint);
+		$this->assertSame(['Ann@example.com', 'bob@example.com'], $complaint->getRecipients());
+		$this->assertSame('<m1@example.com>', $complaint->getOriginalMessageId());
+		$this->assertSame([], $parser->parse($message), 'a complaint is not a bounce');
+		$this->assertSame([], $parser->parseComplaint($this->complaint('m1@example.com', ''))->getRecipients());
+	}
+
+	public function testOtherReportsAreNotComplaints()
+	{
+		$parser = new TEmailBounceParser();
+		foreach (['not-spam', 'fraud', 'virus', 'other', ''] as $type) {
+			$this->assertNull($parser->parseComplaint($this->complaint('m1@example.com', '', $type)), "feedback type '{$type}'");
+		}
+		$this->assertNull($parser->parseComplaint($this->dsn()));
+		$this->assertNull($parser->parseComplaint("Subject: hello\r\n\r\nFeedback-Type: abuse"));
+	}
+
+	public function testBase64ComplaintWithoutTheReturnedEmail()
+	{
+		$message = "Content-Type: multipart/report; boundary=b\n\n--b\nContent-Type: message/feedback-report\nContent-Transfer-Encoding: base64\n\n"
+			. chunk_split(base64_encode("Feedback-Type: abuse\nOriginal-Rcpt-To: ann@example.com\n")) . "\n--b--\n";
+		$complaint = (new TEmailBounceParser())->parseComplaint($message);
+		$this->assertSame(['ann@example.com'], $complaint->getRecipients());
+		$this->assertSame('', $complaint->getOriginalMessageId());
+	}
+
+	public function testComplaintRecipientsAreLimited()
+	{
+		$fields = '';
+		for ($i = 0; $i < 500; $i++) {
+			$fields .= "Original-Rcpt-To: r{$i}@example.com\r\n";
+		}
+		$this->assertCount(TEmailBounceParser::MAX_RECIPIENTS, (new TEmailBounceParser())->parseComplaint($this->complaint('m1@example.com', $fields))->getRecipients());
 	}
 }

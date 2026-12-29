@@ -8,7 +8,7 @@ Email for the [PRADO](https://github.com/pradosoft/prado) PHP framework, namespa
 - **Send modes.** `Immediate`, `Deferred` (at the end of the request), or `Queued` (delivered by cron). With a store, a transient failure stays queued and retries with backoff.
 - **Store.** `TDbEmailStore` logs emails, queues them, records opens, clicks, bounces, unsubscribes, and complaints per recipient, and keeps the suppression list.
 - **Tracking service.** `TEmailService` serves the open image, click redirects, one-click unsubscribe (RFC 8058), and the browser view.
-- **Bounces.** `TEmailBounceParser` reads RFC 3464 reports; `TImapMailbox` reads a bounce mailbox over a socket, without ext-imap; a cron task runs it.
+- **Bounces.** `TEmailBounceParser` reads RFC 3464 reports and the spam complaints of feedback loops (RFC 5965); `TImapMailbox` reads a bounce mailbox over a socket, without ext-imap; a cron task runs it.
 - **Log route.** `TEmailLogRouteBehavior` and `TEmailModuleLogRoute` send PRADO's log emails through the module.
 
 ## Requirements

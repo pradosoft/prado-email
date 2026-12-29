@@ -15,6 +15,7 @@
 	"TEmailTrackingEventParameter": "Prado\\Email\\TEmailTrackingEventParameter",
 	"TEmailBounce": "Prado\\Email\\Bounce\\TEmailBounce",
 	"TEmailBounceParser": "Prado\\Email\\Bounce\\TEmailBounceParser",
+	"TEmailComplaint": "Prado\\Email\\Bounce\\TEmailComplaint",
 	"TEmailBounceTask": "Prado\\Email\\Cron\\TEmailBounceTask",
 	"TEmailCleanupTask": "Prado\\Email\\Cron\\TEmailCleanupTask",
 	"TEmailQueueTask": "Prado\\Email\\Cron\\TEmailQueueTask",
