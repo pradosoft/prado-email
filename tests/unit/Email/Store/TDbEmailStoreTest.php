@@ -479,6 +479,19 @@ class TDbEmailStoreTest extends TestCase
 		$this->assertSame([], $store->getSuppressions());
 	}
 
+	public function testForwardedBounceIsRecordedOnTheOriginalRecipient()
+	{
+		$store = $this->newEmailStore();
+		$store->setBounceThreshold(1);
+		$email = $this->email('ann@example.com, bob@example.com');
+		$store->addEmail($email, TEmailStatus::Sent);
+		$bounce = fn (string $final, string $original) => new TEmailBounce($final, 'failed', '5.1.1', '', $email->getMessageId(), '', $original);
+		$this->assertNull($store->recordBounce($bounce('inner@forward.example', 'eve@example.com')), 'neither address is a recipient');
+		$this->assertSame('ann@example.com', $store->recordBounce($bounce('inner@forward.example', 'Ann@Example.com'))['suppressed']);
+		$this->assertNull($store->getEmailInfo($email->getTrackingId())['recipients'][1]['bounce_status']);
+		$this->assertSame('bob@example.com', $store->recordBounce($bounce('bob@example.com', 'ann@example.com'))['suppressed'], 'the final recipient comes first');
+	}
+
 	public function testCoRecipientCannotSuppressWithOneEmail()
 	{
 		// Audit R17 (ADV-4): Bob, a Cc of one email, forges a bounce for Ann from that email's Message-ID.

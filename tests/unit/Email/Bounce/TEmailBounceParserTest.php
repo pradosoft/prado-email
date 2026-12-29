@@ -94,6 +94,76 @@ class TEmailBounceParserTest extends TestCase
 		$this->assertSame('<orig@example.com>', $bounces[1]->getOriginalMessageId());
 	}
 
+	public function testOriginalRecipientOfAForwardedEmail()
+	{
+		$parser = new TEmailBounceParser();
+		$this->assertSame('', $parser->parse($this->dsn())[0]->getOriginalRecipient());
+		$message = str_replace("Final-Recipient: rfc822; nobody@google.com\r\n", "Final-Recipient: rfc822; inner@forward.example\r\nOriginal-Recipient: rfc822;reader@example.net\r\n", $this->dsn());
+		$bounce = $parser->parse($message)[0];
+		$this->assertSame('inner@forward.example', $bounce->getRecipient());
+		$this->assertSame('reader@example.net', $bounce->getOriginalRecipient());
+	}
+
+	public function testTwoRecipientsForwardedToOneAddress()
+	{
+		$status = "Reporting-MTA: dns; x\n\n";
+		foreach (['ann@example.com', 'bob@example.com', 'ann@example.com'] as $original) {
+			$status .= "Final-Recipient: rfc822; inner@forward.example\nOriginal-Recipient: rfc822; {$original}\nAction: failed\nStatus: 5.1.1\n\n";
+		}
+		$bounces = (new TEmailBounceParser())->parse("Content-Type: message/delivery-status\n\n" . $status);
+		$this->assertSame(['ann@example.com', 'bob@example.com'], array_map(fn ($bounce) => $bounce->getOriginalRecipient(), $bounces));
+	}
+
+	private function qmail(string $failures): string
+	{
+		return "From: MAILER-DAEMON@mx.example.net\r\nSubject: failure notice\r\n\r\n"
+			. str_replace("\n", "\r\n", "Hi. This is the qmail-send program at mx.example.net.\nI'm afraid I wasn't able to deliver your message to the following addresses.\n\n"
+			. $failures . "--- Below this line is a copy of the message.\n\nReturn-Path: <news@example.com>\nMessage-ID: <m1@example.com>\nSubject: Hi\n\nBody\n\n<copied@example.net>:\n550 5.1.1 in the copy\n");
+	}
+
+	public function testQmailBounce()
+	{
+		$bounces = (new TEmailBounceParser())->parse($this->qmail("<ann@example.net>:\n5.9.10.22 does not like recipient.\nRemote host said: 550 5.1.1 User unknown\nGiving up on 5.9.10.22.\n\n"
+			. "<bob@example.net>:\nSorry, no mailbox here by that name. (#5.1.2)\n\n<Ann@example.net>:\nagain\n\n"));
+		$this->assertSame(['ann@example.net', 'bob@example.net'], array_map(fn ($bounce) => $bounce->getRecipient(), $bounces), 'the copy of the message is not read');
+		$this->assertSame(['5.1.1', '5.1.2'], array_map(fn ($bounce) => $bounce->getStatus(), $bounces));
+		$this->assertSame('<m1@example.com>', $bounces[1]->getOriginalMessageId());
+		$this->assertSame('Sorry, no mailbox here by that name. (#5.1.2)', $bounces[1]->getDiagnosticCode());
+		$this->assertTrue($bounces[0]->getIsPermanent());
+	}
+
+	public function testQmailStatus()
+	{
+		$statuses = [
+			'Remote host said: 452 4.2.2 Mailbox full' => '4.2.2',
+			'Remote host said: 452 Mailbox full' => '4.0.0',
+			'Remote host said: 550-No such user' => '5.0.0',
+			"Sorry, I couldn't find any host by that name." => '5.0.0',
+			"4.2.2.1 does not like recipient.\nRemote host said: 554 refused" => '5.0.0',
+		];
+		foreach ($statuses as $text => $status) {
+			$bounce = (new TEmailBounceParser())->parse($this->qmail("<ann@example.net>:\n{$text}\n\n"))[0];
+			$this->assertSame($status, $bounce->getStatus(), $text);
+			$this->assertSame($status[0] === '5', $bounce->getIsPermanent(), $text);
+		}
+	}
+
+	public function testQmailBounceEdges()
+	{
+		$parser = new TEmailBounceParser();
+		$many = '';
+		for ($i = 0; $i < 500; $i++) {
+			$many .= "<r{$i}@example.net>:\nno\n\n";
+		}
+		$bounces = $parser->parse($this->qmail($many));
+		$this->assertCount(TEmailBounceParser::MAX_RECIPIENTS, $bounces);
+		$this->assertSame('<m1@example.com>', $bounces[0]->getOriginalMessageId());
+		$this->assertSame([], $parser->parse($this->qmail('')));
+		$this->assertSame([], $parser->parse("Subject: help\n\nI got this:\n\nHi. This is the qmail-send program.\n\n<ann@example.net>:\n550 no\n"), 'a quoted bounce is not a bounce');
+		$cut = $parser->parse("In-Reply-To: <m2@example.com>\n\nHi. This is the qmail-send program.\n\n<ann@example.net>:");
+		$this->assertSame(['ann@example.net', '', '<m2@example.com>'], [$cut[0]->getRecipient(), $cut[0]->getDiagnosticCode(), $cut[0]->getOriginalMessageId()]);
+	}
+
 	public function testOrdinaryMessageIsNotABounce()
 	{
 		$this->assertSame([], (new TEmailBounceParser())->parse("From: a@b.c\nSubject: Hi\n\nHello\n"));
