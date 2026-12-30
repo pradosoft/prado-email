@@ -791,4 +791,10 @@ class TDbEmailStoreTest extends TestCase
 		$this->assertSame([], $store->claimEmails());
 		$this->assertSame(TEmailStatus::Failed, $store->getEmailInfo($email->getTrackingId())['status']);
 	}
+
+	public function testTablePrefixRejectsATrailingLineFeed()
+	{
+		$this->expectException(TInvalidDataValueException::class);
+		$this->newEmailStore()->setTablePrefix("mail_\n");
+	}
 }

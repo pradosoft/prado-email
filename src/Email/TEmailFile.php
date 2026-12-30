@@ -56,10 +56,10 @@ class TEmailFile
 		if ($_name === '' || preg_match('/[\x00-\x1F\x7F\/\\\\"]/', $_name)) {
 			throw new TInvalidDataValueException('emailfile_name_invalid', $_name);
 		}
-		if ($_mimeType !== null && !preg_match('/^[\w.+-]+\/[\w.+-]+$/', $_mimeType)) {
+		if ($_mimeType !== null && !preg_match('/^[\w.+-]+\/[\w.+-]+\z/', $_mimeType)) {
 			throw new TInvalidDataValueException('emailfile_mimetype_invalid', $_mimeType);
 		}
-		if ($_contentId !== null && !preg_match('/^[\w.+-]+(@[\w.-]+)?$/', $_contentId)) {
+		if ($_contentId !== null && !preg_match('/^[\w.+-]+(@[\w.-]+)?\z/', $_contentId)) {
 			throw new TInvalidDataValueException('emailfile_contentid_invalid', $_contentId);
 		}
 	}

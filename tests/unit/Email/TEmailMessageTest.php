@@ -2,6 +2,7 @@
 
 namespace Prado\Test\Unit\Email;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Prado\Email\IEmailBody;
 use Prado\Email\IEmailMailer;
@@ -548,5 +549,23 @@ class TEmailMessageTest extends TestCase
 		$email->finalize();
 		$this->assertSame('SUMMARY:{{NAME}} {{{NAME}}} {{email:to}}', $email->getAlternatives()[0]->getContent());
 		$this->assertSame('{{NAME}}', $email->getAlternatives()[0]->getParameter('name'));
+	}
+
+	public static function trailingLineFeedProvider(): array
+	{
+		return [
+			'charset' => [fn (TEmailMessage $email) => $email->setCharset("UTF-8\n")],
+			'message id' => [fn (TEmailMessage $email) => $email->setMessageId("a@example.com\n")],
+			'tracking id' => [fn (TEmailMessage $email) => $email->setTrackingId("0123456789abcdef\n")],
+			'header name' => [fn (TEmailMessage $email) => $email->setHeader("X-Name\n", 'value')],
+			'reserved header name' => [fn (TEmailMessage $email) => $email->setHeader("Bcc\n", 'eve@example.com')],
+		];
+	}
+
+	#[DataProvider('trailingLineFeedProvider')]
+	public function testTrailingLineFeedThrows(\Closure $set)
+	{
+		$this->expectException(TInvalidDataValueException::class);
+		$set(new TEmailMessage());
 	}
 }

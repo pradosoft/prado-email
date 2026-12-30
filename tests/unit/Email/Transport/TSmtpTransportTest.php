@@ -412,4 +412,17 @@ class TSmtpTransportTest extends TestCase
 		$transport->close();
 		$this->assertFalse($transport->getConnection()->getIsOpen());
 	}
+
+	public function testLocalDomainRejectsATrailingLineFeed()
+	{
+		$transport = new TSmtpTransport();
+		foreach (["client.example.com\n", "[192.0.2.1]\n"] as $value) {
+			try {
+				$transport->setLocalDomain($value);
+				$this->fail('a line feed would end the EHLO command');
+			} catch (TInvalidDataValueException $e) {
+				$this->assertSame('smtptransport_localdomain_invalid', $e->getErrorCode());
+			}
+		}
+	}
 }
