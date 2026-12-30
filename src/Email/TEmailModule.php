@@ -1343,7 +1343,7 @@ class TEmailModule extends \Prado\TModule implements IEmailMailer, IPermissions
 	public function setMessageIdDomain($value)
 	{
 		$value = TPropertyValue::ensureString($value);
-		if ($value !== '' && !preg_match('/^[A-Za-z0-9.\-]+$/', $value)) {
+		if ($value !== '' && !preg_match('/^[A-Za-z0-9.\-]+\z/', $value)) {
 			throw new TConfigurationException('emailmodule_messageiddomain_invalid', $value);
 		}
 		$this->_messageIdDomain = $value;

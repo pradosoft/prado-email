@@ -579,7 +579,7 @@ class TSmtpTransport extends TEmailTransport
 	public function setLocalDomain($value)
 	{
 		$value = TPropertyValue::ensureString($value);
-		if (!preg_match('/^(?:[A-Za-z0-9.\-]+|\[[A-Za-z0-9.:]+\])$/', $value)) {
+		if (!preg_match('/^(?:[A-Za-z0-9.\-]+|\[[A-Za-z0-9.:]+\])\z/', $value)) {
 			throw new TInvalidDataValueException('smtptransport_localdomain_invalid', $value);
 		}
 		$this->_localDomain = $value;

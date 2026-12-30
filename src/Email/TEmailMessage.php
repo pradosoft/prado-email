@@ -570,7 +570,7 @@ class TEmailMessage extends \Prado\TComponent
 			return;
 		}
 		$id = trim(TPropertyValue::ensureString($id), " \t<>");
-		if (!preg_match('/^[^\s<>@]+@[^\s<>@]+$/', $id)) {
+		if (!preg_match('/^[^\s<>@]+@[^\s<>@]+\z/', $id)) {
 			throw new TInvalidDataValueException('email_messageid_invalid', $id);
 		}
 		$this->_messageId = $id;
@@ -591,7 +591,7 @@ class TEmailMessage extends \Prado\TComponent
 	public function setCharset($charset)
 	{
 		$charset = TPropertyValue::ensureString($charset);
-		if (!preg_match('/^[\w.:\-]+$/', $charset)) {
+		if (!preg_match('/^[\w.:\-]+\z/', $charset)) {
 			throw new TInvalidDataValueException('email_charset_invalid', $charset);
 		}
 		$this->_charset = $charset;
@@ -624,7 +624,7 @@ class TEmailMessage extends \Prado\TComponent
 	public function setHeader(string $name, $value)
 	{
 		$key = strtolower($name);
-		if (!preg_match('/^[!-9;-~]+$/', $name)) {
+		if (!preg_match('/^[!-9;-~]+\z/', $name)) {
 			throw new TInvalidDataValueException('email_header_invalid', $name);
 		}
 		if (in_array($key, self::RESERVED_HEADERS, true)) {
@@ -912,7 +912,7 @@ class TEmailMessage extends \Prado\TComponent
 	 */
 	public function setTrackingId($id)
 	{
-		if ($id !== null && !preg_match('/^[A-Za-z0-9_\-]{16,64}$/', (string) $id)) {
+		if ($id !== null && !preg_match('/^[A-Za-z0-9_\-]{16,64}\z/', (string) $id)) {
 			throw new TInvalidDataValueException('email_trackingid_invalid', (string) $id);
 		}
 		$this->_trackingId = $id === null ? null : (string) $id;

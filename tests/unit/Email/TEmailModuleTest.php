@@ -700,4 +700,10 @@ class TEmailModuleTest extends TestCase
 	{
 		$this->assertNull($this->module()->processComplaintMessage($this->complaint('m1@example.com')));
 	}
+
+	public function testMessageIdDomainRejectsATrailingLineFeed()
+	{
+		$this->expectException(TConfigurationException::class);
+		$this->module()->setMessageIdDomain("example.com\n");
+	}
 }

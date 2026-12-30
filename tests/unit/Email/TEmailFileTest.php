@@ -79,7 +79,9 @@ class TEmailFileTest extends TestCase
 			'name with quote' => [null, 'data', 'a".txt', null, null],
 			'name with line break' => [null, 'data', "a\r\nb.txt", null, null],
 			'mime type' => [null, 'data', 'a.txt', "text/plain\r\nX: y", null],
+			'mime type with a line feed' => [null, 'data', 'a.txt', "text/plain\n", null],
 			'content id' => [null, 'data', 'a.txt', null, 'bad id>'],
+			'content id with a line feed' => [null, 'data', 'a.txt', null, "logo\n"],
 		];
 	}
 

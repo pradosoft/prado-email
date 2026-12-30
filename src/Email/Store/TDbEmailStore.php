@@ -1164,7 +1164,7 @@ class TDbEmailStore extends TDbModule implements IEmailStore, IPermissions
 	{
 		$this->assertUninitialized('TablePrefix');
 		$value = TPropertyValue::ensureString($value);
-		if (!preg_match('/^([A-Za-z_][A-Za-z0-9_]*)?$/', $value)) {
+		if (!preg_match('/^([A-Za-z_][A-Za-z0-9_]*)?\z/', $value)) {
 			throw new TInvalidDataValueException('dbemailstore_tableprefix_invalid', $value);
 		}
 		$this->_tablePrefix = $value;
